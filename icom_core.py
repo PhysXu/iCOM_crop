@@ -5,7 +5,59 @@ from dataclasses import dataclass, astuple
 import math
 
 import numpy as np
-from scipy import ndimage, sparse, fft
+from scipy import constants, ndimage, sparse, fft
+
+
+@dataclass(frozen=True)
+class Calibration:
+    """Optional experimental scales. Zero denotes a missing measurement."""
+    voltage_kv: float = 0.
+    semiangle_mrad: float = 0.
+    step_nm: float = 0.      # scan pitch along X
+    disk_radius: float = 0.  # bright-field disk radius in detector pixels
+
+    def __post_init__(self):
+        if not all(math.isfinite(v) and v >= 0 for v in astuple(self)):
+            raise ValueError("实验参数须为非负有限数值，0 表示未填写。")
+
+    @property
+    def wavelength_pm(self) -> float | None:
+        """Relativistic de Broglie wavelength of the incident electrons."""
+        if not self.voltage_kv:
+            return None
+        energy = constants.e * 1000 * self.voltage_kv
+        momentum = math.sqrt(energy * (2 * constants.m_e + energy / constants.c**2))
+        return 1e12 * constants.h / momentum
+
+    @property
+    def angle_per_pixel_mrad(self) -> float | None:
+        if not self.semiangle_mrad or not self.disk_radius:
+            return None
+        return self.semiangle_mrad / self.disk_radius
+
+    @property
+    def nm_per_shear(self) -> float | None:
+        # b = Δf · δα / Δx. An angular calibration already includes the
+        # wavelength dependence of the diffraction scale.
+        angle = self.angle_per_pixel_mrad
+        if angle is None or not self.step_nm:
+            return None
+        return 1000 * self.step_nm / angle
+
+    def defocus_nm(self, shear: float) -> float | None:
+        """Convert signed scan X pixels per detector pixel to Δf = −C10."""
+        if not math.isfinite(shear):
+            raise ValueError("剪切量须为有限数值。")
+        scale = self.nm_per_shear
+        return None if scale is None else shear * scale
+
+    def shear_for(self, defocus_nm: float) -> float:
+        if not math.isfinite(defocus_nm):
+            raise ValueError("离焦量须为有限数值。")
+        scale = self.nm_per_shear
+        if scale is None:
+            raise ValueError("换算离焦量需要填写扫描步长、会聚半角和明场盘半径。")
+        return defocus_nm / scale
 
 
 @dataclass(frozen=True)

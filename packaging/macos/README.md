@@ -20,4 +20,4 @@ python3.14 -m venv ./build-mac/venv
 python3.14 -I -B packaging/macos/verify.py 'build-mac/dist/iCOM Crop.app'
 ```
 
-应用自身的 `--smoke-test` 使用内置模拟数据检查夹角与离焦拟合，打开拟合窗口，裁剪一块扫描区域并逐值比对输出与原始四维切片。自检无需用户的实验数据。
+应用自身的 `--smoke-test` 使用内置模拟数据检查夹角与离焦拟合、电子波长与 nm 换算，打开拟合窗口并测试手动调焦，裁剪一块扫描区域并逐值比对输出与原始四维切片。自检无需用户的实验数据。
