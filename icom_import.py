@@ -24,9 +24,10 @@ def axis_options():
 
 def _buttons(dialog, layout):
     buttons = W.QDialogButtonBox(W.QDialogButtonBox.Ok | W.QDialogButtonBox.Cancel)
+    zh = dialog.lang == 'zh'
     ok = buttons.button(W.QDialogButtonBox.Ok)
-    ok.setText('打开')
-    buttons.button(W.QDialogButtonBox.Cancel).setText('取消')
+    ok.setText('打开' if zh else 'Open')
+    buttons.button(W.QDialogButtonBox.Cancel).setText('取消' if zh else 'Cancel')
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
@@ -35,12 +36,15 @@ def _buttons(dialog, layout):
 
 def _choose_dataset(parent, datasets):
     dialog = W.QDialog(parent)
-    dialog.setWindowTitle('选择四维数据集')
+    dialog.lang = getattr(parent, 'lang', 'en')
+    zh = dialog.lang == 'zh'
+    dialog.setWindowTitle('选择四维数据集' if zh else 'Select a 4D dataset')
     dialog.resize(680, 320)
     layout = W.QVBoxLayout(dialog)
     tree = W.QTreeWidget()
     tree.setRootIsDecorated(False)
-    tree.setHeaderLabels(['数据集路径', '形状（文件顺序）', '类型'])
+    tree.setHeaderLabels(['数据集路径', '形状（文件顺序）', '类型'] if zh else
+                         ['Dataset path', 'Shape (file order)', 'Data type'])
     tree.header().setStretchLastSection(False)
     tree.header().setSectionResizeMode(0, W.QHeaderView.Stretch)
     for i in (1, 2):
@@ -61,13 +65,16 @@ def _choose_dataset(parent, datasets):
 class _RawDialog(W.QDialog):
     def __init__(self, parent, path, size):
         super().__init__(parent)
-        self.setWindowTitle('导入 RAW 数据')
+        self.lang = getattr(parent, 'lang', 'en')
+        zh = self.lang == 'zh'
+        self.setWindowTitle('导入 RAW 数据' if zh else 'Import RAW data')
         self.setMinimumWidth(460)
         self.size_bytes = size
         layout = W.QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(12)
-        label = W.QLabel(f'{size:,} 字节   ·   {path.name}')
+        unit = '字节' if zh else ('byte' if size == 1 else 'bytes')
+        label = W.QLabel(f'{size:,} {unit}   ·   {path.name}')
         label.setTextFormat(Qt.PlainText)
         label.setWordWrap(True)
         layout.addWidget(label)
@@ -79,7 +86,7 @@ class _RawDialog(W.QDialog):
         self.axes = W.QComboBox()
         for title, code in axis_options():
             self.axes.addItem(title, code)
-        form.addRow('文件轴序', self.axes)
+        form.addRow('文件轴序' if zh else 'Axis order in file', self.axes)
 
         def number(value, minimum=0):
             spin = W.QSpinBox()
@@ -96,22 +103,22 @@ class _RawDialog(W.QDialog):
         for i, spin in enumerate(self.dims):
             dims.addWidget(self.labels[i], 0, i)
             dims.addWidget(spin, 1, i)
-        form.addRow('各轴尺寸', dims)
+        form.addRow('各轴尺寸' if zh else 'Dimensions', dims)
         self.dtype = W.QComboBox()
         self.dtype.addItems(['float32', 'uint16', 'uint8', 'int16', 'uint32',
                              'int32', 'float64', 'float16', 'int8', 'uint64', 'int64'])
         self.order = W.QComboBox()
-        self.order.addItem('小端', '<')
-        self.order.addItem('大端', '>')
+        self.order.addItem('小端' if zh else 'Little-endian', '<')
+        self.order.addItem('大端' if zh else 'Big-endian', '>')
         types = W.QHBoxLayout()
         types.setSpacing(7)
         types.addWidget(self.dtype)
         types.addWidget(self.order)
-        form.addRow('数据类型', types)
+        form.addRow('数据类型' if zh else 'Data type', types)
         self.offset = number(0)
         self.gap = number(0)
-        form.addRow('文件头字节数', self.offset)
-        form.addRow('每帧尾字节数', self.gap)
+        form.addRow('文件头字节数' if zh else 'File header (bytes)', self.offset)
+        form.addRow('每帧尾字节数' if zh else 'Frame trailer (bytes)', self.gap)
 
         self.status = W.QLabel()
         self.status.setWordWrap(True)
@@ -131,6 +138,7 @@ class _RawDialog(W.QDialog):
 
     def _check(self):
         spec = self.spec()
+        zh = self.lang == 'zh'
         for label, axis in zip(self.labels, spec['axes']):
             label.setText(_NAMES[axis])
         a, b, c, d = spec['raw_shape']
@@ -139,13 +147,17 @@ class _RawDialog(W.QDialog):
         self.order.setEnabled(item > 1)
         expected = spec['offset'] + a * b * (c * d * item + gap)
         if gap and set(spec['axes'][:2]) != {'X', 'Y'}:
-            error = '包含帧尾时，前两轴须是扫描轴 Y 和 X。'
+            error = ('包含帧尾时，前两轴须是扫描轴 Y 和 X。' if zh else
+                     'With frame trailers, the first two axes must be the scan axes Y and X.')
         elif self.size_bytes not in (expected, expected - gap):
-            error = f'当前参数对应 {expected:,} 字节，与文件大小不符。'
+            error = (f'当前参数对应 {expected:,} 字节，与文件大小不符。' if zh else
+                     f'These settings require {expected:,} bytes, which differs from the file size.')
         else:
             error = ''
         self.status.setStyleSheet('color: #ad4525;' if error else 'color: #00786a;')
-        self.status.setText(error or '文件大小匹配。请确认各轴顺序及尺寸。')
+        matched = ('文件大小匹配。请确认各轴顺序及尺寸。' if zh else
+                   'File size matches. Check the axis order and dimensions.')
+        self.status.setText(error or matched)
         self.ok.setEnabled(not error)
 
 

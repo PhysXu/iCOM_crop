@@ -44,7 +44,7 @@ class NbedWindowTest(unittest.TestCase):
         self.assertTrue(g.result.notice)
         self.assertIsNone(g.result.fit)
         self.assertTrue(g.advisory.isVisible())
-        self.assertEqual(g.mode.currentText(), '虚拟 ADF')
+        self.assertEqual(g.mode.currentText(), 'Virtual ADF')
         self.assertEqual(g.result.p.shear, 0.)
         self.assertTrue(g.result.resolved, g.result.direction)
         self.assertAlmostEqual(g.result.p.rotation_deg, 38., delta=3.)
@@ -53,7 +53,7 @@ class NbedWindowTest(unittest.TestCase):
         g.canvas.set_roi(roi)
         g.scales['semiangle_mrad'].setValue(4)
         g.scales['step_nm'].setValue(.7)
-        for name in ('Bragg 暗场', '虚拟 BF', '未补偿 iCOM', '虚拟 ADF'):
+        for name in ('Bragg dark field', 'Virtual BF', 'Uncorrected iCOM', 'Virtual ADF'):
             g.mode.setCurrentText(name)
             self.assertEqual(g.mode.currentText(), name)
             self.assertEqual(g.canvas.roi, roi)
@@ -65,7 +65,7 @@ class NbedWindowTest(unittest.TestCase):
         self.assertLess(g.result.p.shear, 0.)
         g.fit_both()
         self.wait()
-        self.assertEqual(g.mode.currentText(), '虚拟 ADF')
+        self.assertEqual(g.mode.currentText(), 'Virtual ADF')
         self.assertEqual(g.canvas.roi, roi)
         self.assertTrue(g.result.notice)
         self.assertEqual(g.result.p.shear, 0.)
@@ -88,7 +88,7 @@ class NbedWindowTest(unittest.TestCase):
             self.wait()
             self.assertEqual(g.info.nbed, code == 'nbed')
             self.assertEqual(g.canvas.roi, roi)
-        self.assertEqual(g.mode.currentText(), '虚拟 ADF')
+        self.assertEqual(g.mode.currentText(), 'Virtual ADF')
         old = g.info.disk[2]
         g.bf_radius.setValue(3.1)
         g.fit_both()

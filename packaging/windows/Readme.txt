@@ -1,23 +1,30 @@
-﻿iCOM Crop 1.1.0  ·  Windows x64
+﻿iCOM Crop 1.2.0  ·  Windows x64
 
-请先右键点击 ZIP 文件，选择“全部解压”。打开解压后的文件夹，
-双击 iCOM Crop.exe 即可使用。请将 runtime 文件夹与程序放在一起。
-已包含 Python、Qt 和数值计算库，无需联网或单独安装 Python。
+Right-click the ZIP and choose Extract All. Open the extracted folder and
+double-click iCOM Crop.exe. Keep the runtime folder next to the executable.
+Python, Qt, and the numerical libraries are included. No internet connection
+or separate Python installation is required.
 
-1. 打开四维文件，确认扫描轴、衍射轴及其顺序。也可以将文件拖到程序图标上。
-   软件仅用所选四维数组拟合夹角和离焦剪切量 b，不读取额外的标定或参考文件。
+The app opens in English by default. Use the English / 简体中文 language
+picker at the top right to switch languages.
 
-2. 可手动输入加速电压（kV）、会聚半角（mrad）和扫描步长（nm）。
-   这些参数都可以留空。加速电压用于计算电子波长。
-   填入会聚半角和扫描步长后，软件会结合识别出的明场盘半径，
-   自动将拟合的剪切量 b 换算为离焦量（nm）。
+1. Open a 4D diffraction file and check the scan and detector axis order.
+   You can also drag a file onto iCOM Crop.exe. The app estimates the relative
+   angle and defocus shear from the selected 4D array alone.
 
-3. 检查 iCOM 预览。需要微调时，手动修改离焦量（nm），再点“更新 iCOM”。
-   小会聚角、衍射盘分离时可选 4D-NBED。若离焦无法可靠确定，软件会自动显示虚拟 ADF。
-   此时离焦栏的 0 表示未补偿，可在实空间菜单切换其他预览。
+2. Optionally enter the accelerating voltage (kV), convergence semi-angle
+   (mrad), and scan step (nm). The voltage determines the electron wavelength.
+   The semi-angle, step size, and measured bright-field disk radius let the
+   app convert defocus shear to nanometers.
 
-4. 在任意实空间预览上拖动框选，核对起点、宽度和高度，另存为 NPY 或 HDF5。
-   软件只裁剪原始四维数据的扫描范围，预览补偿不会改变导出的衍射图。
+3. Inspect the iCOM preview. To fine-tune focus, change the defocus value and
+   update the preview. For small convergence angles and separated diffraction
+   disks, choose 4D-NBED. If defocus is uncertain, the app displays virtual
+   ADF. A defocus value of zero then means no compensation has been applied.
 
-适用系统为 Windows 10 或 11 x64。此版本未进行代码签名。
-依赖清单与第三方许可见 runtime\Licenses。应用源码位于 runtime\app。
+4. Drag a rectangle on any real-space preview. Check the starting position,
+   width, and height, then save the crop as NPY or HDF5. Cropping selects
+   scan positions only. Preview corrections do not alter diffraction values.
+
+Supported systems are Windows 10 and 11 x64. The executable is unsigned.
+See runtime\Licenses for third-party notices and runtime\app for the source.

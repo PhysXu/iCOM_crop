@@ -12,10 +12,11 @@ import traceback
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from PyQt5 import QtWidgets as W
-from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal, QLocale, QRectF, QPointF, QSignalBlocker
+from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal, QLocale, QRectF, QPointF, QSignalBlocker, QSettings
 from PyQt5.QtGui import QPainterPath, QColor, QIcon, QPainter, QPen, QPixmap, QKeySequence, QPalette
 
 from icom_core import Calibration, Parameters
+from icom_i18n import HELP, apply_labels, static_bindings, translate
 from icom_demo import generate_demo, generate_nbed_demo
 from icom_import import choose_source, axis_options
 from icom_io import Source, save_crop
@@ -180,7 +181,8 @@ class Number(W.QDoubleSpinBox):
 
 
 class Curve(W.QWidget):
-    def __init__(self, fit, calibration):
+    def __init__(self, fit, calibration, lang="en"):
+        self.lang = lang
         super().__init__()
         self.fit = fit
         self.scale = calibration.nm_per_shear
@@ -210,6 +212,8 @@ class Curve(W.QWidget):
             tick = f'{val:.{digits}f}' if abs(val) < 1.e5 else f'{val:.2g}'
             p.drawText(QRectF(at.x()-39, panel.bottom()+4, 78, 20), Qt.AlignCenter, tick)
         unit = '离焦量 Δf  (nm)' if self.scale else '离焦剪切 b  (扫描 px / 衍射 px)'
+        if self.lang == 'en':
+            unit = 'Defocus Δf (nm)' if self.scale else 'Shear b (scan px / detector px)'
         p.drawText(QRectF(0, self.height()-27, self.width(), 21), Qt.AlignCenter, unit)
         path = QPainterPath()
         path.moveTo(pos(left, f.scores[0]))
@@ -227,8 +231,9 @@ class Curve(W.QWidget):
 class FocusDialog(W.QDialog):
     def __init__(self, f, parent):
         super().__init__(parent)
-        self.setWindowTitle('非迭代离焦拟合')
-        self.resize(626, 478)
+        en = parent.lang == 'en'
+        self.setWindowTitle(parent.t('非迭代离焦拟合'))
+        self.resize(652, 546)
         cal = parent.calibration()
         scale = cal.nm_per_shear
         peak = f'Δf  {f.shear*scale:+.3f} nm' if scale else f'b  {f.shear:+.4f}'
@@ -236,22 +241,37 @@ class FocusDialog(W.QDialog):
         v = W.QVBoxLayout(self)
         v.setContentsMargins(22, 20, 22, 18)
         v.setSpacing(10)
+        agreement = 'Agreement' if en else '视差拟合度'
         v.addLayout(row(label(f'{peak}     θ  {f.angle:+.3f}°', 'brand'),
-                        None, label(f'视差拟合度  {f.agreement:.3f}', 'tag')))
-        v.addWidget(label(f'视差初值  {initial}    ·    最小旋度方向性  {f.curl_contrast:.3f}'))
+                        None, label(f'{agreement}  {f.agreement:.3f}', 'tag')))
+        v.addWidget(label(f'Initial estimate  {initial}    ·    Curl contrast  {f.curl_contrast:.3f}' if en else
+                          f'视差初值  {initial}    ·    最小旋度方向性  {f.curl_contrast:.3f}'))
         if scale:
-            v.addWidget(label(f'会聚半角 {cal.semiangle_mrad:g} mrad    ·    步长 {cal.step_nm:g} nm'
-                              f'    ·    明场盘半径 {cal.disk_radius:.3f} px    ·    Δf = −C10', 'muted'))
-        v.addWidget(label(f'归一化重构得分    /    {len(f.grid)} 个焦面    /    {f.n_views} 个虚拟探测像素    /    {f.n_frequencies} 个频率', 'muted'))
-        v.addWidget(Curve(f, cal), 1)
+            v.addWidget(label((f'Semi-angle {cal.semiangle_mrad:g} mrad    ·    Step {cal.step_nm:g} nm'
+                               f'    ·    BF radius {cal.disk_radius:.3f} px    ·    Δf = −C10') if en else
+                              (f'会聚半角 {cal.semiangle_mrad:g} mrad    ·    步长 {cal.step_nm:g} nm'
+                               f'    ·    明场盘半径 {cal.disk_radius:.3f} px    ·    Δf = −C10'), 'muted'))
+        v.addWidget(label(f'Normalized score    /    {len(f.grid)} planes    /    {f.n_views} detector views    /    {f.n_frequencies} frequencies' if en else
+                          f'归一化重构得分    /    {len(f.grid)} 个焦面    /    {f.n_views} 个虚拟探测像素    /    {f.n_frequencies} 个频率', 'muted'))
+        v.addWidget(Curve(f, cal, parent.lang), 1)
         x, y, w, h = f.scan_region
-        v.addWidget(label(f'拟合范围  X [{x}, {x+w})    Y [{y}, {y+h})    ·    {f.direction}', 'muted'))
-        note = label(('近焦模式下视差较弱，使用零附近的重构峰，离焦正负号可能不稳定。' if f.near_focus else
-                      '视差拟合度衡量相邻衍射像素的相位差与单一离焦模型的一致性。') +
-                     '橙线为局部抛物线拟合峰值。曲线显示纵向积分功率减去横向泄漏。', 'muted')
-        note.setWordWrap(True)
-        v.addWidget(note)
-        v.addLayout(row(None, button('关闭', self.accept)))
+        region = 'Scan region' if en else '拟合范围'
+        detail = label(f'{region}  X [{x}, {x+w})    Y [{y}, {y+h})    ·    {parent.t(f.direction)}', 'muted')
+        detail.setWordWrap(True)
+        v.addWidget(detail)
+        if en:
+            note = ('Weak parallax near focus makes the sign uncertain. ' if f.near_focus else
+                    'Agreement measures how closely the phase shifts follow a single defocus model. ')
+            note += ('The orange line marks the fitted peak. The score measures longitudinal power '
+                     'after subtracting transverse leakage.')
+        else:
+            note = ('近焦模式下视差较弱，使用零附近的重构峰，离焦正负号可能不稳定。' if f.near_focus else
+                    '视差拟合度衡量相邻衍射像素的相位差与单一离焦模型的一致性。')
+            note += '橙线为局部抛物线拟合峰值。曲线显示纵向积分功率减去横向泄漏。'
+        info = label(note, 'muted')
+        info.setWordWrap(True)
+        v.addWidget(info)
+        v.addLayout(row(None, button(parent.t('关闭'), self.accept)))
 
 
 class Job(QThread):
@@ -278,13 +298,13 @@ class Job(QThread):
 
 
 class MainWindow(W.QWidget):
-    def __init__(self, path=None, startup=True):
+    def __init__(self, path=None, startup=True, settings=None):
         super().__init__()
         self.setObjectName('window')
         self.setWindowTitle('iCOM Crop   ·   4D-STEM')
         self.setAcceptDrops(True)
         self.setWindowIcon(QIcon(logo()))
-        self.setMinimumSize(935, 625)
+        self.setMinimumSize(1020, 625)
         rect = W.QApplication.primaryScreen().availableGeometry()
         self.resize(min(1220, rect.width()-44), min(858, rect.height()-40))
         self.job = self.info = self.result = None
@@ -294,7 +314,13 @@ class MainWindow(W.QWidget):
         self.nbed_path = str(Path(self.temp.name)/'separated.npy')
         self.directory = str(Path.home())
         self.fields = {}
+        self.settings = settings
+        self.lang = 'zh' if settings is not None and settings.value('language') == 'zh' else 'en'
+        self._hint = '就绪'
         self._layout()
+        self.bindings = static_bindings(self)
+        self.set_language(self.lang)
+        self.language.currentIndexChanged.connect(lambda: self.set_language(self.language.currentData()))
         self._enable()
         W.QShortcut(QKeySequence.Open, self, activated=self.open_file)
         W.QShortcut(QKeySequence.SaveAs, self, activated=self.save_as)
@@ -303,6 +329,40 @@ class MainWindow(W.QWidget):
         W.QShortcut(QKeySequence('Ctrl+0'), self, activated=self.canvas.fit)
         if startup:
             QTimer.singleShot(0, (lambda: self.open_path(path)) if path else self.demo)
+
+    def t(self, text):
+        return translate(text, self.lang)
+
+    def set_language(self, lang):
+        """Relabel existing widgets without reloading the scan or resetting editors."""
+        if lang not in ('en', 'zh'):
+            raise ValueError('Unknown interface language')
+        if self.settings is not None and self.lang != lang:
+            self.settings.setValue('language', lang)
+        self.lang = lang
+        with QSignalBlocker(self.language):
+            self.language.setCurrentIndex(self.language.findData(lang))
+        self.language.setToolTip('Interface language' if lang == 'en' else '界面语言')
+        self.language.setAccessibleName(self.language.toolTip())
+        self.syncing = True
+        try:
+            apply_labels(self)
+            if self.info:
+                self._file_labels()
+                self._fit_labels()
+        finally:
+            self.syncing = False
+        if self.result:
+            self.changed()
+            self.render()
+            self.on_roi(self.canvas.roi)
+        self.hint(self._hint)
+
+    def _preview_options(self):
+        with QSignalBlocker(self.mode):
+            self.mode.clear()
+            for name in ['iCOM', '未补偿 iCOM'] + [key for key, _ in self.info.refs]:
+                self.mode.addItem(self.t(name), name)
 
     def _layout(self):
         outer = W.QVBoxLayout(self)
@@ -323,9 +383,16 @@ class MainWindow(W.QWidget):
         dv.setSpacing(2)
         dv.addWidget(self.file)
         dv.addWidget(self.facts)
+        self.language = W.QComboBox()
+        self.language.addItem('English', 'en')
+        self.language.addItem('简体中文', 'zh')
+        self.language.setMinimumWidth(104)
         self.regime = W.QComboBox()
+        self.regime.setSizeAdjustPolicy(W.QComboBox.AdjustToContents)
+        self.regime_titles = []
         self.regime.setAccessibleName('处理模式')
         for title, code in [('自动识别', 'auto'), ('4D-STEM', 'stem'), ('4D-NBED · 小会聚角', 'nbed')]:
+            self.regime_titles.append(title)
             self.regime.addItem(title, code)
         self.regime.setToolTip('自动识别依据明场盘大小和分离的衍射盘。切换处理模式会重新读取数据，保留裁剪框。')
         self.regime.currentIndexChanged.connect(self.change_regime)
@@ -341,17 +408,17 @@ class MainWindow(W.QWidget):
         menu.addAction('双层晶格  ·  4D-STEM', self.demo)
         menu.addAction('分离衍射盘  ·  4D-NBED', self.demo_nbed)
         examples.setMenu(menu)
-        bar.addLayout(row(mark, label('iCOM Crop', 'brand'), 14,
+        bar.addLayout(row(mark, label('iCOM Crop', 'brand'), 4,
                           button('打开数据…', self.open_file), self.regime, 3, (desc, 1),
                           label('轴序', 'muted'), self.axes, 4,
-                          examples, button('帮助', self.help, 'link')))
+                          examples, button('帮助', self.help, 'link'), self.language, gap=6))
         outer.addWidget(self.top)
         self.content = W.QWidget()
         body = W.QHBoxLayout(self.content)
         body.setContentsMargins(14, 13, 14, 0)
         body.setSpacing(13)
         settings, sv = panel(margin=1, gap=0)
-        settings.setFixedWidth(326)
+        settings.setFixedWidth(356)
         scroll = W.QScrollArea()
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidgetResizable(True)
@@ -378,7 +445,8 @@ class MainWindow(W.QWidget):
         rhs.setSpacing(11)
         viewer, v = panel(margin=0, gap=0)
         self.mode = W.QComboBox()
-        self.mode.setMinimumWidth(124)
+        self.mode.setSizeAdjustPolicy(W.QComboBox.AdjustToContents)
+        self.mode.setMinimumWidth(154)
         self.mode.currentIndexChanged.connect(self.render)
         self.highpass = W.QCheckBox('去背景')
         self.highpass.setToolTip('仅对显示图减去 σ = 4 个扫描像素的高斯背景，不影响估角或四维数据。')
@@ -413,7 +481,9 @@ class MainWindow(W.QWidget):
         rhs.addWidget(viewer, 1)
         crop, col = panel(margin=13, gap=9)
         self.out_text = label('在图上拖动以框选', 'muted')
-        col.addLayout(row(label('裁剪区域', 'title'), self.out_text, None,
+        self.out_text.setMinimumWidth(120)
+        self.out_text.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Preferred)
+        col.addLayout(row(label('裁剪区域', 'title'), (self.out_text, 1),
                           button('全选', self.select_all, 'link'),
                           button('清除', lambda: self.canvas.set_roi(None), 'link')))
         self.boxes = []
@@ -542,8 +612,9 @@ class MainWindow(W.QWidget):
         v.addStretch()
 
     def hint(self, msg):
-        self.status.setText(msg)
-        self.status.setToolTip(msg)
+        self._hint = msg
+        self.status.setText(self.t(msg))
+        self.status.setToolTip(self.status.text())
 
     def _enable(self):
         free = self.job is None
@@ -608,7 +679,11 @@ class MainWindow(W.QWidget):
             event.accept()
 
     def warn(self, error):
-        W.QMessageBox.warning(self, 'iCOM Crop', str(error))
+        box = W.QMessageBox(W.QMessageBox.Warning, 'iCOM Crop', '', parent=self)
+        box.setTextFormat(Qt.PlainText)
+        box.setText(self.t(str(error)))
+        box.addButton('OK' if self.lang == 'en' else '确定', W.QMessageBox.AcceptRole)
+        box.exec_()
 
     def dragEnterEvent(self, event):
         if not self.job and event.mimeData().hasUrls() and event.mimeData().urls()[0].isLocalFile():
@@ -623,8 +698,9 @@ class MainWindow(W.QWidget):
         if self.job:
             return
         path, _ = W.QFileDialog.getOpenFileName(
-            self, '打开四维衍射数据', self.directory,
-            '四维数据 (*.npy *.h5 *.hdf5 *.emd *.hspy *.mat *.raw *.bin *.dat);;所有文件 (*)')
+            self, self.t('打开四维衍射数据'), self.directory,
+            '4D data (*.npy *.h5 *.hdf5 *.emd *.hspy *.mat *.raw *.bin *.dat);;All files (*)'
+            if self.lang == 'en' else '四维数据 (*.npy *.h5 *.hdf5 *.emd *.hspy *.mat *.raw *.bin *.dat);;所有文件 (*)')
         if path:
             self.open_path(path)
 
@@ -683,17 +759,10 @@ class MainWindow(W.QWidget):
         path = Path(info.spec['path'])
         if not self.is_demo:
             self.directory = str(path.parent)
-        demo_name = '分离衍射盘' if str(path) == self.nbed_path else '双层晶格'
-        name = f'模拟示例  ·  {demo_name}' if self.is_demo else path.name
+        self._file_labels()
         with QSignalBlocker(self.regime):
             self.regime.setCurrentIndex(self.regime.findData(info.mode))
-        self.setWindowTitle(f'{name}   ·   iCOM Crop')
-        self.file.setText(name)
-        self.file.setToolTip('内置合成数据' if self.is_demo else str(path) + ('  '+info.spec.get('dataset','')))
         h, w, ny, nx = info.shape
-        method = '4D-NBED' if info.nbed else '4D-STEM'
-        self.facts.setText(f'{method}    /    扫描 {h} × {w}    /    衍射 {ny} × {nx}    /    {info.dtype}    /    '
-                           + size_text(math.prod(info.shape)*info.dtype.itemsize))
         self.axes.setCurrentIndex(self.axes.findData(info.spec['axes']))
         self.disk.image = gray_image(np.log1p(info.avg), 0.1)
         self.fields['center_x'].setMaximum(nx-1)
@@ -704,14 +773,29 @@ class MainWindow(W.QWidget):
             self.clear_scales()
         self.bf_radius.setMaximum(math.hypot(nx, ny))
         self.bf_radius.setValue(info.disk[2])
-        self.mode.clear()
-        self.mode.addItems(['iCOM', '未补偿 iCOM'] + [name for name, _ in info.refs])
+        self._preview_options()
         self.highpass.setChecked(True)
         self.inverse.setChecked(False)
         self.clean.setChecked(result.filtered)
         self.syncing = False
         self.show_result(result, reset=not preserve)
         self._enable()
+
+    def _file_labels(self):
+        info = self.info
+        path = Path(info.spec['path'])
+        en = self.lang == 'en'
+        demo = self.t('分离衍射盘' if str(path) == self.nbed_path else '双层晶格')
+        name = (('Example  ·  ' if en else '模拟示例  ·  ') + demo) if self.is_demo else path.name
+        self.setWindowTitle(f'{name}   ·   iCOM Crop')
+        self.file.setText(name)
+        self.file.setToolTip(self.t('内置合成数据') if self.is_demo else str(path) + ('  '+info.spec.get('dataset','')))
+        h, w, ny, nx = info.shape
+        method = '4D-NBED' if info.nbed else '4D-STEM'
+        scan, pattern = ('Scan', 'DP') if en else ('扫描', '衍射')
+        self.facts.setText(f'{method}  /  {scan} {h} × {w}  /  {pattern} {ny} × {nx}  /  {info.dtype}  /  '
+                           + size_text(math.prod(info.shape)*info.dtype.itemsize))
+        self.facts.setToolTip(self.facts.text())
 
     def show_result(self, result, reset=False, manual=False):
         self.syncing = True
@@ -721,33 +805,48 @@ class MainWindow(W.QWidget):
         self.flip.setChecked(result.p.flip_y)
         fallback = self.info.nbed and bool(result.notice)
         if fallback and not manual:
-            self.mode.setCurrentText(self.info.fallback)
+            self.mode.setCurrentIndex(self.mode.findData(self.info.fallback))
         else:
             self.mode.setCurrentIndex(0)
-        self.advisory.setVisible(fallback)
-        if fallback:
-            self.advisory.setText('离焦未定，未应用补偿。' + result.notice)
-        self.focus_state.setStyleSheet('background:#fff3dd;color:#83440a;' if fallback else '')
-        self.evidence.setToolTip(result.direction + '\n虚拟 ADF 来自同一数组的明场盘外散射。假设样品投影势与散射强度正相关，用带通相关系数选择方向。')
-        fit = result.fit
-        self.details.setEnabled(fit is not None)
-        if fit:
-            msg = ('近焦  ·  视差弱，离焦符号需谨慎解读' if fit.near_focus else
-                   f'最小旋度  ·  视差拟合度 {fit.agreement:.3f}')
-        elif result.notice:
-            msg = '可切换预览或手动输入离焦。0 仅表示关闭补偿。' if fallback else '未补偿离焦，悬停查看原因'
-        else:
-            msg = '当前使用手动参数，可重新拟合'
-        if self.info.nbed and fit and fit.resolved:
-            msg = f'双半径与分区检查通过  ·  视差拟合度 {fit.agreement:.3f}'
-        self.fit_note.setText(msg)
-        self.fit_note.setToolTip(result.notice or msg)
-        self.fit_note.setStyleSheet('color:#95560d;' if result.notice or (fit and fit.near_focus) else 'color:#586e7e;')
+        self._fit_labels()
         self.syncing = False
         self.changed()
         self.render(reset=reset)
         self.on_roi(self.canvas.roi)
         self.hint('左键框选或移动    ·    Shift 拖动重画    ·    滚轮缩放    ·    右键平移    ·    Esc 清除')
+
+    def _fit_labels(self):
+        en = self.lang == 'en'
+        result = self.result
+        fit = result.fit
+        fallback = self.info.nbed and bool(result.notice)
+        self.advisory.setVisible(fallback)
+        message = ('Defocus undetermined. No correction applied. ' if en else '离焦未定，未应用补偿。')
+        self.advisory.setText(message + self.t(result.notice) if fallback else '')
+        self.focus_state.setStyleSheet('background:#fff3dd;color:#83440a;' if fallback else '')
+        evidence = ('Virtual ADF uses scattering outside the BF disk in this scan. The selected direction '
+                    'assumes positive correlation between projected potential and scattering.' if en else
+                    '虚拟 ADF 来自同一数组的明场盘外散射。假设样品投影势与散射强度正相关，用带通相关系数选择方向。')
+        self.evidence.setToolTip(self.t(result.direction) + '\n' + evidence)
+        self.details.setEnabled(fit is not None)
+        if fit and self.info.nbed and fit.resolved:
+            msg = (f'Both radii and regions passed  ·  Agreement {fit.agreement:.3f}' if en else
+                   f'双半径与分区检查通过  ·  视差拟合度 {fit.agreement:.3f}')
+        elif fit and fit.near_focus:
+            msg = 'Near focus. Weak parallax makes the sign uncertain.' if en else '近焦  ·  视差弱，离焦符号需谨慎解读'
+        elif fit:
+            msg = (f'Minimum curl  ·  Agreement {fit.agreement:.3f}' if en else
+                   f'最小旋度  ·  视差拟合度 {fit.agreement:.3f}')
+        elif fallback:
+            msg = ('Choose a preview or enter defocus manually. Zero means correction is off.' if en else
+                   '可切换预览或手动输入离焦。0 仅表示关闭补偿。')
+        elif result.notice:
+            msg = 'No correction applied. Hover for details.' if en else '未补偿离焦，悬停查看原因'
+        else:
+            msg = 'Manual settings. Refit to restore automatic values.' if en else '当前使用手动参数，可重新拟合'
+        self.fit_note.setText(msg)
+        self.fit_note.setToolTip(self.t(result.notice) if result.notice else msg)
+        self.fit_note.setStyleSheet('color:#95560d;' if result.notice or (fit and fit.near_focus) else 'color:#586e7e;')
 
     def render(self, *_, reset=False):
         if self.syncing or self.result is None:
@@ -763,15 +862,16 @@ class MainWindow(W.QWidget):
             nm = cal.defocus_nm(b)
             focus = f'Δf  {nm:+.3f} nm' if nm is not None else f'b  {b:+.4f}'
             if self.info.nbed and self.result.notice:
-                focus = 'Δf 未定，未补偿'
-            extra = '  ·  镜像 qy' if p.flip_y else ''
+                focus = 'Δf unknown, uncorrected' if self.lang == 'en' else 'Δf 未定，未补偿'
+            extra = '  ·  ' + self.t('镜像 qy') if p.flip_y else ''
             h, w = self.info.shape[:2]
             size = (f'{w*cal.step_nm:.3g} × {h*cal.step_nm:.3g} nm' if cal.step_nm else f'{w} × {h} px')
             self.summary.setText(f'θ  {p.rotation_deg:+.3f}°    ·    {focus}{extra}    ·    {size}')
         else:
             name, a = self.info.refs[i-2]
             description = {'虚拟 BF': '明场盘内', 'Bragg 暗场': '分离衍射盘内'}.get(name, '明场盘外')
-            self.summary.setText(f'{name}    ·    {description}强度占总剂量的比例    ·    仅裁剪扫描轴')
+            self.summary.setText(f'{self.t(name)}    ·    Fraction of total dose    ·    Scan axes only' if self.lang == 'en'
+                                 else f'{name}    ·    {description}强度占总剂量的比例    ·    仅裁剪扫描轴')
         self.highpass.setEnabled(i < 2)
         img = gray_image(a)
         if self.inverse.isChecked():
@@ -809,21 +909,25 @@ class MainWindow(W.QWidget):
         wave, angle = cal.wavelength_pm, cal.angle_per_pixel_mrad
         wave = f'{wave:.4f} pm' if wave else '—'
         angle = f'{angle:.4f} mrad/px' if angle else '—'
-        self.scale_note.setText(f'波长 {wave}    ·    角采样 {angle}')
+        en = self.lang == 'en'
+        self.scale_note.setText(f'λ  {wave}    ·    Angular pitch  {angle}' if en else
+                                f'波长 {wave}    ·    角采样 {angle}')
         nm = cal.defocus_nm(shear)
         if nm is None:
             self.focus_stack.setCurrentWidget(self.fields['shear'])
-            self.focus_unit.setText('剪切 b')
+            self.focus_unit.setText(self.t('剪切 b'))
             missing = [name for name, val in (('半角', cal.semiangle_mrad), ('步长', cal.step_nm),
                                               ('明场盘半径', cal.disk_radius)) if not val]
-            self.edge.setText(f'填写{"、".join(missing)}后显示离焦量 (nm)')
+            fields = ', '.join(map(self.t, missing))
+            self.edge.setText(f'For nm, enter {fields}.' if en else f'填写{"、".join(missing)}后显示离焦量 (nm)')
         else:
             # Never feed the rounded number shown by Qt back into a fitted shear.
             with QSignalBlocker(self.defocus):
                 self.defocus.setValue(nm)
             self.focus_stack.setCurrentWidget(self.defocus)
             self.focus_unit.setText('Δf (nm)')
-            self.edge.setText(f'剪切 b  {shear:+.5f}    ·    盘缘位移  {shear*cal.disk_radius:+.2f} px')
+            self.edge.setText(f'Shear b  {shear:+.5f}    ·    Edge shift  {shear*cal.disk_radius:+.2f} px' if en else
+                              f'剪切 b  {shear:+.5f}    ·    盘缘位移  {shear*cal.disk_radius:+.2f} px')
 
     def changed(self):
         if self.syncing:
@@ -835,18 +939,20 @@ class MainWindow(W.QWidget):
         if self.result is not None:
             dirty = (self.result.p != p or self.clean.isChecked() != self.result.filtered
                      or (self.info.nbed and self.bf_radius.value() != round(self.info.disk[2], 6)))
-            self.apply_button.setText('更新 iCOM  ·  参数已修改' if dirty else '更新 iCOM')
-            self.focus_state.setText('待更新' if dirty else
+            self.apply_button.setText(self.t('更新 iCOM  ·  参数已修改' if dirty else '更新 iCOM'))
+            self.focus_state.setText(self.t('待更新' if dirty else
                                      '分区验证通过' if self.result.fit and self.info.nbed and self.result.resolved else
                                      '自动拟合' if self.result.fit else
                                      '离焦未定' if self.result.notice and self.info.nbed else
-                                     '未补偿' if self.result.notice else '手动设置')
+                                     '未补偿' if self.result.notice else '手动设置'))
             if dirty:
-                self.evidence.setText('参数已修改，当前图仍为上次结果')
+                self.evidence.setText(self.t('参数已修改，当前图仍为上次结果'))
                 self.evidence.setStyleSheet('color:#95560d;')
             else:
-                evidence = self.result.direction
-                if self.info.nbed:
+                evidence = self.t(self.result.direction)
+                if self.info.nbed and self.lang == 'en':
+                    evidence = evidence.replace('Inner ADF', 'Inner').replace('Outer ADF', 'Outer').replace('r=', '')
+                elif self.info.nbed:
                     evidence = evidence.replace('ADF 内环  r=', '内环 ').replace('ADF 外环  r=', '外环 ')
                 self.evidence.setText(evidence)
                 self.evidence.setStyleSheet('color:#007464;' if self.result.resolved else 'color:#95560d;')
@@ -912,9 +1018,7 @@ class MainWindow(W.QWidget):
         def done(outcome):
             self.info, preview = outcome
             if rebuild:
-                with QSignalBlocker(self.mode):
-                    self.mode.clear()
-                    self.mode.addItems(['iCOM', '未补偿 iCOM'] + [name for name, _ in self.info.refs])
+                self._preview_options()
             self.show_result(preview, manual=not auto)
         self.run_job('正在更新预览…', work, done)
 
@@ -939,7 +1043,7 @@ class MainWindow(W.QWidget):
             span = f'   ·   {(c-a)*step:.5g} × {(d-b)*step:.5g} nm' if step else ''
             self.out_text.setToolTip(f'data[{b}:{d}, {a}:{c}, :, :]   ·   {self.info.dtype}{span}')
         else:
-            self.out_text.setText('拖动框选，或输入起点和宽高')
+            self.out_text.setText(self.t('拖动框选，或输入起点和宽高'))
             self.out_text.setToolTip('')
         self.save.setEnabled(bool(roi) and self.job is None)
 
@@ -955,7 +1059,7 @@ class MainWindow(W.QWidget):
         stem = 'demo' if self.is_demo else Path(self.info.spec['path']).stem
         dest = Path(self.directory)/f'{stem}_x{x}_y{y}_{xx-x}x{yy-y}.npy'
         path, kind = W.QFileDialog.getSaveFileName(
-            self, '另存四维裁剪数据', str(dest), 'NumPy (*.npy);;HDF5 (*.h5 *.hdf5)',
+            self, self.t('另存四维数据…'), str(dest), 'NumPy (*.npy);;HDF5 (*.h5 *.hdf5)',
             options=W.QFileDialog.DontConfirmOverwrite)
         if not path:
             return
@@ -967,8 +1071,14 @@ class MainWindow(W.QWidget):
         if target.exists():
             if target.samefile(self.info.spec['path']):
                 return self.warn('不能覆盖源文件，请另选保存路径。')
-            if W.QMessageBox.question(self, '确认替换', f'是否替换已有文件？\n{target}',
-                                      W.QMessageBox.Yes | W.QMessageBox.No, W.QMessageBox.No) != W.QMessageBox.Yes:
+            box = W.QMessageBox(W.QMessageBox.Question, self.t('确认替换'), '', parent=self)
+            box.setTextFormat(Qt.PlainText)
+            box.setText(('Replace the existing file?' if self.lang == 'en' else '是否替换已有文件？') + '\n' + str(target))
+            replace = box.addButton('Replace' if self.lang == 'en' else '替换', W.QMessageBox.AcceptRole)
+            cancel = box.addButton(self.t('取消'), W.QMessageBox.RejectRole)
+            box.setDefaultButton(cancel)
+            box.exec_()
+            if box.clickedButton() is not replace:
                 return
         self.export(target)
 
@@ -983,7 +1093,7 @@ class MainWindow(W.QWidget):
                         calibration=asdict(cal), wavelength_pm=cal.wavelength_pm,
                         angle_per_pixel_mrad=cal.angle_per_pixel_mrad,
                         processing_mode='4D-NBED' if info.nbed else '4D-STEM',
-                        preview_image=self.mode.currentText(),
+                        preview_image=self.mode.currentData(),
                         focus_status=('undetermined' if self.result.notice else
                                       'fitted' if self.result.fit else 'manual'),
                         focus_notice=self.result.notice,
@@ -1006,7 +1116,9 @@ class MainWindow(W.QWidget):
         self.run_job('正在保存…', work, done)
 
     def help(self):
-        W.QMessageBox.information(self, 'iCOM Crop 使用说明',
+        box = W.QMessageBox(W.QMessageBox.Information, self.t('iCOM Crop 使用说明'), '', parent=self)
+        box.setTextFormat(Qt.PlainText)
+        box.setText(HELP if self.lang == 'en' else
             '1. 打开四维数组后自动拟合。核对扫描轴 Y、X 和衍射轴 qy、qx，默认两平面内部等距采样。'
             '点击平均衍射图可定心。积分半径为 0 时使用全盘。\n\n'
             '2. 输入会聚半角 (mrad) 和扫描步长 (nm)，核对明场盘半径，即可把离焦剪切 b 换算成 nm。'
@@ -1020,6 +1132,8 @@ class MainWindow(W.QWidget):
             '6. 小会聚角、衍射盘分离时选 4D-NBED。自动识别仅依据盘形，必要时手动切换。'
             '该模式验证视差、拟合半径、扫描分区和双环方向。未通过时自动显示虚拟 ADF，'
             '也可从实空间菜单切换预览。离焦未定时输入框的 0 表示未补偿。')
+        box.addButton(self.t('关闭'), W.QMessageBox.AcceptRole)
+        box.exec_()
 
 
 def check_unchanged(info):
@@ -1032,7 +1146,7 @@ def make_app():
     W.QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = W.QApplication([sys.argv[0]])
     app.setApplicationName('iCOM Crop')
-    app.setApplicationVersion('1.1.0')
+    app.setApplicationVersion('1.2.0')
     app.setStyle('Fusion')
     palette = app.style().standardPalette()
     palette.setColor(QPalette.Highlight, QColor('#007f72'))
@@ -1074,6 +1188,14 @@ def smoke_test(app):
         dlg.grab()
         dlg.close()
         gui.canvas.set_roi((10, 6, 18, 17))
+        if gui.lang != 'en' or gui.mode.itemText(1) != 'Uncorrected iCOM':
+            raise RuntimeError('The default language should be English')
+        gui.language.setCurrentIndex(gui.language.findData('zh'))
+        if gui.mode.itemText(1) != '未补偿 iCOM' or gui.canvas.roi != (10, 6, 18, 17):
+            raise RuntimeError('Language change failed to retain the crop')
+        gui.language.setCurrentIndex(gui.language.findData('en'))
+        if gui.result.fit is not fit or gui.lang != 'en' or gui.job:
+            raise RuntimeError('Language change should retain the fitted result')
         gui.defocus.setValue(-3.125)
         gui.apply()
         wait()
@@ -1091,7 +1213,7 @@ def smoke_test(app):
         gui.demo_nbed()
         wait()
         if (not gui.info.nbed or not gui.result.notice or gui.result.p.shear
-                or gui.mode.currentText() != '虚拟 ADF'):
+                or gui.mode.currentText() != 'Virtual ADF'):
             raise RuntimeError('4D-NBED 离焦可靠性判断或虚拟 ADF 回退异常')
     finally:
         gui.close()
@@ -1104,6 +1226,6 @@ if __name__ == '__main__':
         sys.exit(smoke_test(make_app()))
     app = make_app()
     path = next((arg for arg in sys.argv[1:] if not arg.startswith('-')), None)
-    gui = MainWindow(path)
+    gui = MainWindow(path, settings=QSettings('iCOM Crop', 'iCOM Crop'))
     gui.show()
     sys.exit(app.exec_())

@@ -20,23 +20,23 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE previous, PWSTR raw, int mode) {
     wcscat(wcscpy(dll, base), L"\\python312.dll");
     wcscat(wcscpy(script, base), L"\\start_gui.py");
     if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES)
-        return error(L"请先解压整个 ZIP，并将 runtime 文件夹与 iCOM Crop.exe 放在一起。");
+        return error(L"Extract the entire ZIP, including runtime.");
 
     /* Resolve all private libraries from this installation, not the caller's directory. */
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!AddDllDirectory(base))
-        return error(L"无法读取内置运行库。请检查解压目录及其权限。");
+        return error(L"Runtime inaccessible.");
     HMODULE python = LoadLibraryExW(dll, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
                                                 LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     py_main run = python ? (py_main)GetProcAddress(python, "Py_Main") : NULL;
     if (!run)
-        return error(L"无法载入 runtime\\python312.dll。请在 Windows 10 或 11 的 64 位系统上完整解压。");
+        return error(L"Cannot load python312.dll. Use Windows 10 or 11 x64.");
 
     int argc;
     LPWSTR *args = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (!args) return error(L"无法读取启动参数。");
+    if (!args) return error(L"Bad args.");
     LPWSTR *cli = LocalAlloc(LPTR, sizeof(LPWSTR) * (argc + 6));
-    if (!cli) return error(L"可用内存不足。");
+    if (!cli) return error(L"Low RAM");
     cli[0] = args[0];
     cli[1] = L"-I";
     cli[2] = L"-B";

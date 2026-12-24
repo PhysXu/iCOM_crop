@@ -21,6 +21,7 @@ try:
 except Exception:
     if "--smoke-test" in sys.argv:
         raise
-    ctypes.windll.user32.MessageBoxW(None, traceback.format_exc()[-2200:],
-                                    "iCOM Crop 启动失败", 0x10)
+    message = ("Make sure you extracted the entire ZIP and kept the runtime "
+               "folder next to iCOM Crop.exe.\n\n" + traceback.format_exc()[-2200:])
+    ctypes.windll.user32.MessageBoxW(None, message, "iCOM Crop could not start", 0x10)
     sys.exit(1)

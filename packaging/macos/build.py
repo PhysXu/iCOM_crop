@@ -94,8 +94,8 @@ def build(folder):
     info = plistlib.loads(plist.read_bytes())
     info.update(CFBundleDisplayName=NAME, CFBundleShortVersionString=VERSION,
                 CFBundleVersion=VERSION, LSMinimumSystemVersion='14.0',
-                NSHighResolutionCapable=True,
-                NSDesktopFolderUsageDescription='读取选定的四维扫描数据和同名标定文件，保存裁剪结果。')
+                NSHighResolutionCapable=True, CFBundleDevelopmentRegion='en',
+                NSDesktopFolderUsageDescription='Open the selected 4D scan and save cropped data.')
     plist.write_bytes(plistlib.dumps(info))
     add_licenses(contents)
     subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', app],

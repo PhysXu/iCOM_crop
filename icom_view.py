@@ -35,13 +35,20 @@ def small_font(size=11):
 class DiskView(QWidget):
     picked = pyqtSignal(float, float)
 
-    def __init__(self):
+    def __init__(self, lang='en'):
         super().__init__()
         self.setFixedSize(116, 116)
         self.image = QImage()
         self.mask = (0., 0., 0.)
         self.setCursor(Qt.CrossCursor)
-        self.setToolTip('抽样平均衍射图，亮度按对数显示。点击可指定衍射中心。')
+        self.set_language(lang)
+
+    def set_language(self, lang):
+        self.lang = lang
+        self.setToolTip('抽样平均衍射图，亮度按对数显示。点击可指定衍射中心。'
+                        if lang == 'zh' else
+                        'Mean diffraction pattern from sampled frames, shown on a log scale. '
+                        'Click to set the diffraction center.')
 
     def target(self):
         w, h = self.image.width(), self.image.height()
@@ -82,7 +89,7 @@ class ScanView(QWidget):
     hovered = pyqtSignal(str)
     zoomed = pyqtSignal(float)
 
-    def __init__(self):
+    def __init__(self, lang='en'):
         super().__init__()
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -93,6 +100,12 @@ class ScanView(QWidget):
         self.sx = self.sy = 0.
         self.zoom = 1.
         self.offset = QPointF()
+        self.set_language(lang)
+
+    def set_language(self, lang):
+        self.lang = lang
+        self.empty_hint = '将四维数据文件拖到这里' if lang == 'zh' else 'Drop a 4D data file here'
+        self.update()
 
     def set_data(self, image, params, reset=False):
         self.image = image
@@ -220,7 +233,7 @@ class ScanView(QWidget):
         p.fillRect(self.rect(), QColor(INK))
         if self.image.isNull():
             p.setPen(QColor('#a9bccd'))
-            p.drawText(self.rect(), Qt.AlignCenter, '将四维 .npy 文件拖到这里')
+            p.drawText(self.rect(), Qt.AlignCenter, self.empty_hint)
             return
         area = self.target().intersected(self.box())
         p.save()
