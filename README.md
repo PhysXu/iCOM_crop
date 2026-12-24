@@ -1,120 +1,139 @@
 # iCOM Crop
 
-**[下载 Mac 版 · Apple Silicon](https://github.com/PhysXu/iCOM_crop/releases/download/v1.0.0/iCOM-Crop-macOS-arm64.zip)**　 | 　**[下载 Windows 版 · x64](https://github.com/PhysXu/iCOM_crop/releases/download/v1.0.0/iCOM-Crop-Windows-x64.zip)**
+**[Download for Mac · Apple Silicon](https://github.com/PhysXu/iCOM_crop/releases/download/v1.1.0/iCOM-Crop-macOS-arm64.zip)** &nbsp; · &nbsp; **[Download for Windows · x64](https://github.com/PhysXu/iCOM_crop/releases/download/v1.1.0/iCOM-Crop-Windows-x64.zip)**
 
-[v1.0.0 发布说明](https://github.com/PhysXu/iCOM_crop/releases/tag/v1.0.0) · [SHA-256 校验清单](https://github.com/PhysXu/iCOM_crop/releases/download/v1.0.0/SHA256SUMS.txt) · [全部版本](https://github.com/PhysXu/iCOM_crop/releases)
+[v1.1.0 release notes](https://github.com/PhysXu/iCOM_crop/releases/tag/v1.1.0) · [SHA-256 checksums](https://github.com/PhysXu/iCOM_crop/releases/download/v1.1.0/SHA256SUMS.txt)
 
-iCOM Crop 是一款用于 **4D-STEM 实空间裁剪** 的桌面工具。打开四维衍射数据后，程序自动估计扫描与衍射坐标的夹角和离焦剪切，生成补偿后的 iCOM 图。用鼠标框选感兴趣的区域，即可另存原始四维数据。
+Select a region of a 4D-STEM scan on a real-space image and save the original diffraction patterns in that region. The desktop app runs locally. Both downloads include Python and the required libraries.
 
-**补偿只用于预览。** 导出时仅裁剪扫描轴，保留每个扫描点的完整衍射图、原始数值和数据类型。计算在本机完成，无需同名 JSON 或 HAADF 文件。
+**New in v1.1.0** — The small-angle **4D-NBED** mode checks whether the data support a defocus estimate. If the estimate is uncertain, the app opens a virtual annular dark-field (ADF) image for cropping and explains which check failed. You can still view iCOM or enter a known defocus.
 
-![iCOM Crop 主界面，左侧是明场盘、实验参数和离焦设置，右侧在模拟双层晶格上框选了 128 × 96 个扫描点](docs/images/icom-crop.png)
+![Small-angle demo showing six separate diffraction disks, a virtual ADF preview and an 80 by 64 scan selection](docs/images/nbed.png)
 
-*内置模拟双层晶格示例。绿色框标出将要导出的扫描区域，底部显示输出形状、数据类型和预计数据量。*
+*The built-in 4D-NBED example has no imposed parallax. The warning above the image explains why the app left defocus undetermined. All screenshots in this guide use synthetic data.*
 
-## 安装与启动
+[Install](#install) · [First crop](#first-crop) · [Open experimental data](#open-experimental-data) · [4D-NBED](#small-angle-4d-nbed) · [Calibrate and refocus](#calibrate-and-refocus) · [Export](#select-and-export) · [Troubleshooting](#troubleshooting) · [Source](#run-from-source)
 
-两个压缩包都自带 Python 和运行依赖。下载对应系统的 ZIP，完整解压后启动。
+## Install
 
-| 系统 | 启动方式 | 版本说明 |
-| --- | --- | --- |
-| macOS 14 及以上，Apple Silicon（M 系列） | 双击 `iCOM Crop.app` | 本地临时签名，未经 Apple 公证 |
-| Windows 10 / 11，x64 | 右键选择「全部解压」，进入解压后的文件夹，双击 `iCOM Crop.exe` | 保留同目录的 `runtime` 文件夹。程序未签名，尚未在 Windows 实机验证 |
-
-## 用内置示例完成第一次裁剪
-
-1. 双击启动应用，等待模拟晶格出现。已打开其他文件时，可点击右上角 **示例**。
-2. 不填实验参数也能裁剪。如需复现上图，在左侧依次输入加速电压 `80` kV、会聚半角 `25` mrad、扫描步长 `0.025` nm。这些数值只用于演示。
-3. 在右侧图像上按住左键拖出矩形。需要精确复现时，在底部依次填入 **X = 48、Y = 36、宽 = 128、高 = 96**。
-4. 确认底部显示 `[96, 128, 32, 32]`、`uint16` 和 `24.0 MiB`。点击 **另存四维数据…**，选择目录，输入 `demo_crop.npy` 并保存。
-
-选框标签按 **宽 × 高** 显示，NumPy 数组的前两轴按 **高、宽** 排列。上图的选区以 `(X, Y) = (48, 36)` 为左上角，等同于 `data[36:132, 48:176, :, :]`。
-
-## 处理实验数据
-
-### 1. 打开文件，核对轴序
-
-点击左上角 **打开数据…**，或把文件拖入主窗口。大文件会分块读取，底部显示进度，可随时点击 **取消**。
-
-| 数据格式 | 打开时需要确认的内容 |
+| Platform | Start the app |
 | --- | --- |
-| NumPy `.npy` | 文件中应为非空的四维实数数组。可直接打开，无需配套文件。 |
-| HDF5 `.h5`、`.hdf5`、`.emd`、`.hspy`、MAT v7.3 | 文件须采用 HDF5 存储并含四维实数数据集。有多个候选时，按路径、形状和类型选择。 |
-| RAW `.raw`、`.bin`、`.dat` | 在导入窗口填写文件轴序、各轴尺寸、数据类型、大小端、文件头和每帧尾的字节数。有帧尾时，文件前两轴须为扫描轴。 |
+| macOS 14 or later, Apple Silicon (arm64) | Extract the ZIP, move **iCOM Crop.app** to Applications and double-click it. This build has a local ad hoc signature and has not been notarized by Apple. |
+| Windows 10 or 11, 64-bit x86 | Right-click the ZIP, choose **Extract All**, open the extracted folder and double-click **iCOM Crop.exe**. Keep the adjacent `runtime` folder with the executable. The Windows build is unsigned. |
 
-顶栏 **轴序** 表示文件中四个维度的实际存储顺序。默认是 `Y, X, qy, qx`，其中 `Y, X` 是扫描行和列，`qy, qx` 是衍射图的行和列。
+The operating system may ask you to verify the download. Compare the archive with the [published checksums](https://github.com/PhysXu/iCOM_crop/releases/download/v1.1.0/SHA256SUMS.txt) using `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Only open a build you trust.
 
-例如，文件形状为 `(128, 128, 256, 256)`，已知扫描网格是 `256 × 256`，每张衍射图是 `128 × 128`，且两者都按行、列排列，就选择 `qy, qx, Y, X`。**切换轴序会重新加载数据并清空选框**，建议先核对顶栏的扫描和衍射尺寸，再开始框选。
+The interface is in Simplified Chinese. This guide pairs each action with its on-screen label.
 
-### 2. 检查明场盘和夹角
+## First crop
 
-左上角显示抽样平均衍射图。确认十字位于明场盘中心，可点击图像定心，也可输入 **中心 X** 和 **中心 Y**。点击 **识别明场盘** 可恢复自动识别结果。
+1. Open **Examples** (`示例`) and choose **Separated disks** (`分离衍射盘 · 4D-NBED`). The app detects the central bright-field (BF) disk, estimates the rotation and tests the available parallax.
+2. Check the preview selector next to **Real space** (`实空间`). This example opens in **Virtual ADF** (`虚拟 ADF`). An amber notice marks the defocus as undetermined.
+3. Drag a rectangle across the sample. To reproduce the screenshot above, set **X** to `32`, **Y** to `20`, **Width** (`宽`) to `80` and **Height** (`高`) to `64`.
+4. Click **Save 4D data as** (`另存四维数据…`), choose a folder and save a NumPy file. The output shape is `(64, 80, 64, 64)`. The first two dimensions are the selected height and width. Each scan point retains its full `64 × 64` diffraction pattern.
+5. Try **Bilayer lattice** (`双层晶格 · 4D-STEM`) for an example with measurable parallax. Enter the example calibration below to see a signed defocus in nanometres.
 
-| 控件 | 用途 |
+![Bilayer lattice example with fitted rotation, physical calibration and a 128 by 96 scan rectangle](docs/images/icom-crop.png)
+
+## Open experimental data
+
+Click **Open data** (`打开数据…`), drag a file into the window, or use `⌘O` on Mac or `Ctrl+O` on Windows. The app reads the selected array in blocks. A compressed HDF5 scan can take time to decompress. The progress bar and **Cancel** (`取消`) remain available during processing.
+
+| Input | What to check |
 | --- | --- |
-| **积分半径** | 决定计算质心（COM）时使用的探测器范围。默认约为明场盘半径的 1.12 倍，设为 0 时使用完整衍射图。 |
-| **明场盘半径 (px)** | 用于把会聚半角换算成每个衍射像素的角度。若盘边缘残缺或自动识别偏差较大，可手动修正。 |
-| **拟合离焦与夹角** | 从四维数组重新估计夹角与离焦。修改中心、积分半径或镜像设置后，点击此按钮重新拟合。 |
-| **仅估角** | 用未补偿的 COM 场重新估角，保持当前离焦剪切不变。 |
-| **镜像 qy** | 在旋转前翻转探测器 Y 方向。已知扫描和探测器坐标之间有镜像时使用。 |
-| **切换 180°** | 联合拟合后同时反转夹角方向和离焦符号，保持补偿位移不变。手动模式只切换角度。 |
+| NumPy `.npy` | A nonempty, real-valued four-dimensional array. |
+| HDF5 `.h5`, `.hdf5`, `.hspy`, `.emd`, MATLAB v7.3 | Select the dataset containing the 4D diffraction intensities if the file contains several candidates. A HyperSpy dataset often has a path such as `/Experiments/<name>/data`. |
+| Binary `.raw`, `.bin`, `.dat` | Enter the stored dimensions, axis order, dtype, endianness, header size and any per-frame padding. Padded frames require the two scan axes first. |
 
-角度从衍射坐标转到扫描坐标，屏幕上顺时针为正。最小旋度只能确定相差 180° 的两个候选方向。软件根据同一数组中明场盘外的散射生成虚拟 ADF，假设它与样品投影势正相关来选择方向。若界面提示方向未定，请结合样品特征核对两支结果。
+The **Axis order** (`轴序`) selector describes the dimensions **as stored**. The default is `Y, X, qy, qx`, with scan rows and columns first, then detector rows and columns. For an array of shape `(128, 128, 256, 256)` with a known `256 × 256` scan and `128 × 128` diffraction patterns, select `qy, qx, Y, X` if both planes are stored row first. Changing the axis order reloads the array and clears the selection.
 
-### 3. 输入实验参数，用 nm 查看离焦量
+The reconstruction uses the four-dimensional intensities alone. The app does not look for sidecar JSON files, an external HAADF image, a defocus value in a filename or instrument calibration in HDF5 attributes. Enter experimental scales manually, including for calibrated HyperSpy files.
 
-| 输入项 | 单位 | 对结果的影响 |
-| --- | --- | --- |
-| 加速电压 | kV | 计算相对论电子波长，显示为 pm。已知会聚半角时，电压不参与离焦换算。 |
-| 会聚半角 | mrad | 输入明场盘边缘对应的半角，与盘半径一起确定角采样。 |
-| 扫描步长 | nm | 每个扫描像素对应的实际长度。若仪器给出 0.25 Å，应填 `0.025`。 |
+## Small-angle 4D-NBED
 
-填写 **会聚半角** 和 **扫描步长**，并确认 **明场盘半径** 大于 0 后，离焦输入框、图像下方的读数和拟合曲线会自动切换到 nm。缺少标定时，程序使用剪切量 `b`，单位为扫描像素 / 衍射像素。
+The selector beside **Open data** sets the analysis mode. The line below the filename shows the mode actually in use.
 
-- 修改标定会换算读数，保留当前的像素位移和预览。要改变图像，请修改 **Δf (nm)** 或 **剪切 b**。
-- 实验参数初始为空，填 0 表示未填写。**清空** 可移除这三项输入。处理相同采集条件的一组文件时，可勾选 **跨文件沿用**。每个文件仍会重新识别明场盘。
-- 软件不从文件名、同名 JSON、外部 HAADF 或 HDF5 仪器属性获取标定。
+| Mode | When to use it |
+| --- | --- |
+| **Auto** (`自动识别`) | Default. Looks for a central disk with radius at most 15% of the shorter detector dimension and at least one isolated satellite resembling a Bragg disk. This is a geometry check. It cannot measure the convergence angle in mrad. |
+| **4D-NBED** (`4D-NBED · 小会聚角`) | Choose for small, separated disks, particularly if the satellites are faint. Uses radial edge fitting, two independent ADF regions for direction and stricter defocus checks. |
+| **4D-STEM** | Standard iCOM workflow for a larger bright-field disk. Retains the near-focus search used in v1.0.0. |
 
-### 4. 对照预览，检查拟合与手动调焦
+Changing modes on the same data recalculates the previews and preserves the crop rectangle. Check the central disk on the sampled mean diffraction pattern. Click to set its center, or edit **Center X/Y** (`中心 X/Y`). **Detect BF disk** (`识别明场盘`) restores the detected values.
 
-使用 **实空间** 下拉框，在 **未补偿 iCOM** 和 **iCOM** 间切换。两幅图使用相同的扫描坐标，切换时保留选框。若有足够的盘外信号，也可以查看 **虚拟 ADF**。
+- **BF disk radius** (`明场盘半径`) is the physical aperture radius in detector pixels. In NBED mode, correcting the center or this radius rebuilds the virtual detector masks when you apply or refit.
+- **Integration radius** (`积分半径`) limits the pixels used for the center of mass (COM). It defaults to about 1.12 times the BF radius. Zero includes the whole detector. The parallax fit stays inside the BF disk.
+- **Fit defocus and angle** (`拟合离焦与夹角`) reruns the automatic analysis. A failed NBED fit clears any previous compensation and returns to virtual ADF. **Angle only** (`仅估角`) estimates the rotation from uncompensated COM and keeps the current shear.
 
-| 未补偿 iCOM | 补偿后的 iCOM |
+### Reading the reliability result
+
+A reliable rotation can coexist with an undetermined defocus. With small convergence angles, even substantial defocus can shift a disk-edge view by a fraction of one scan pixel. Separated crystalline disks alone do not guarantee measurable parallax.
+
+| What you see | What it means |
+| --- | --- |
+| **Regional checks passed** (`分区验证通过`) | The signed solution passed the NBED checks. The app shows the corrected iCOM preview. Inspect **Fit curve** (`拟合曲线`) before interpreting the value quantitatively. |
+| **Defocus undetermined** (`离焦未定`) | The data did not support a consistent signed fit. **Zero in the compensation field means correction is off. It is not a measurement of zero defocus.** Crop directly on virtual ADF or choose another preview. |
+| **Direction undetermined** (`方向与离焦符号未定`) | The two ADF regions provided weak or conflicting evidence. The minimum-curl angle can still be useful modulo 180°. |
+
+Use the **Real space** selector to compare images at the same scan coordinates. Virtual images are integrated intensities divided by the total positive intensity at each scan point. A detector appears only when its mask can be formed.
+
+| Preview | Signal |
+| --- | --- |
+| `虚拟 ADF` | Broad annulus outside 1.35 times the BF radius, up to the largest centered circle within the detector. Default for an inconclusive NBED fit. |
+| `ADF 内环` and `ADF 外环` | Two non-overlapping parts of the annulus, also used to check contrast polarity. |
+| `虚拟 BF` | Intensity inside the central disk. |
+| `Bragg 暗场` | Summed signal from detected isolated satellite disks. Useful for locating domains. Disk detection is approximate. |
+| `iCOM` and `未补偿 iCOM` | Integrated COM with the currently applied compensation and without compensation. |
+
+If the broad ADF image is unavailable or constant, the app looks for usable contrast in Bragg dark field, BF and the individual rings, then falls back to uncompensated iCOM. Check the BF position if expected views are missing.
+
+## Calibrate and refocus
+
+Under **Experimental parameters** (`实验参数`), enter the values for your acquisition. The numbers below reproduce the **bilayer lattice demo only**.
+
+| Field | Example | Effect |
+| --- | ---: | --- |
+| Accelerating voltage (`加速电压`) | 80 kV | Calculates the relativistic electron wavelength. When the angular scale is known, voltage does not enter the shear conversion. |
+| Convergence semi-angle (`会聚半角`) | 25 mrad | Together with BF radius, sets the angle per detector pixel. Use the half-angle. |
+| Scan step (`扫描步长`) | 0.025 nm | Sets the real-space pitch. For example, 0.25 Å equals 0.025 nm. |
+
+The app switches from shear `b` to **Δf (nm)** when the semi-angle, scan step and BF radius are positive. Changing the scales relabels the same shear. **Reuse across files** (`跨文件沿用`) retains the three inputs for later scans. **Clear** (`清空`) resets them. The disk is detected separately for each file.
+
+Enter a signed **Δf (nm)** or **Shear** (`剪切 b`) and press Return or **Update iCOM** (`更新 iCOM`). The app keeps the selection. To turn compensation off, click **Reset to zero** (`归零`) and apply. Use **Fit defocus and angle** to return to automatic fitting.
+
+| Uncompensated iCOM | Refocused iCOM |
 | :---: | :---: |
-| ![未补偿的模拟晶格，孔洞边缘和晶格对比较模糊](docs/images/uncompensated.png) | ![使用自动拟合结果补偿后的同一模拟晶格](docs/images/compensated.png) |
+| ![Uncompensated lattice and hole edges](docs/images/uncompensated.png) | ![The same synthetic lattice after applying the fitted shift](docs/images/compensated.png) |
 
-点击 **拟合曲线** 查看 65 个候选焦面的重构得分。橙色虚线标出拟合峰值。下图的示例结果约为 `+32.013°` 和 `+5.561 nm`。视差拟合度反映相邻虚拟图的位移与单一离焦模型的一致程度，不能直接解释为置信概率。
+In the bilayer example, the fitted rotation is about +32° and the example scale gives approximately +5.56 nm. The orange line marks the interpolated peak of the 65-plane reconstruction score. Agreement measures consistency with the single-defocus model. It is not a confidence probability.
 
-![内置示例的非迭代离焦拟合曲线，峰值约为正 5.561 nm](docs/images/focus-fit.png)
+![Focus curve showing a peak near positive 5.56 nm for the bilayer example](docs/images/focus-fit.png)
 
-要手动对焦，在 **Δf (nm)** 中输入有符号的数值，按回车或点击 **更新 iCOM**。未标定时可以同样修改 **剪切 b**。更新后会回到补偿预览，并保留当前缩放和选框。
+**Subtract background** (`去背景`) and **Invert** (`反色`) affect the display only. **Normalize and suppress outliers** (`归一化与异常点抑制`) affects fitting and preview computation. All three leave the exported patterns unchanged.
 
-- **归零** 后点击 **更新 iCOM** 可关闭补偿。要恢复自动结果，点击 **拟合离焦与夹角**。
-- **去背景** 和 **反色** 仅影响显示。**归一化与异常点抑制** 会影响预览计算和拟合，均不会改变导出的四维强度值。
+## Select and export
 
-### 5. 画选区，指定路径另存
+The top-left scan point is `(0, 0)`. X increases to the right and Y increases downward. The bottom controls use scan pixels. Hover over the size readout to see the physical extent when a step is available.
 
-坐标从左上角 `(0, 0)` 开始，X 向右，Y 向下。底部 **X、Y、宽、高** 均以扫描像素计。已填写扫描步长时，将鼠标停在裁剪尺寸上可查看实际宽度和高度。
-
-| 想做什么 | 操作 |
+| Action | Control |
 | --- | --- |
-| 画框或重画 | 左键拖动。在已有选框内按住 `Shift` 再拖动可重画。 |
-| 移动或调整大小 | 拖动框内区域移动，拖动边缘或角上的方形手柄缩放选框。 |
-| 微调位置 | 在图像区域按方向键，每次移动一个扫描像素。 |
-| 放大检查和移动视野 | 滚轮或 **＋ / −** 缩放，右键或中键拖动平移，点 **适应** 恢复全图。 |
-| 全选或取消 | 点击 **全选** 选中整个扫描区域。按 `Esc` 或点 **清除** 取消选区。 |
+| Draw or replace a rectangle | Left-drag. Hold Shift and drag to redraw inside an existing rectangle. |
+| Move or resize | Drag the interior or a handle. Arrow keys move the focused selection by one scan pixel. |
+| Zoom or pan | Use the wheel or +/− controls. Right- or middle-drag to pan. **Fit** (`适应`) restores the full field. |
+| Select all or clear | **Select all** (`全选`), **Clear** (`清除`) or Esc. |
+| Save | **Save 4D data as** (`另存四维数据…`), `⌘S` or `Ctrl+S`. Choose a destination and format. |
 
-点击 **另存四维数据…**，选择保存目录和文件名。最终扩展名决定输出格式。程序会阻止覆盖原始文件。若选择已有的目标文件，确认替换后，程序会先写临时文件，成功后再替换目标。
+The exporter reads the selected region from the source. **Every scan point keeps its complete diffraction pattern, original values and dtype.** All outputs use `[Y, X, qy, qx]` order. A source with different storage order is transposed to these axes. Leave a margin around the feature if a later reconstruction needs neighboring illumination positions.
 
-- **`.npy`** 为默认格式，只包含裁剪后的四维数组。
-- **`.h5` / `.hdf5`** 将四维数组写入 `/data`。属性 `roi_xyxy` 记录原扫描区域的左上角和不包含在内的右下角坐标，`metadata_json` 记录预览参数、手动标定和可用的拟合曲线。重新打开时会从四维数据重新拟合。
+- **NumPy** (`.npy`) contains the cropped 4D array only.
+- **HDF5** (`.h5` or `.hdf5`) stores the array at `/data`. The `roi_xyxy` attribute contains the upper-left and exclusive lower-right bounds. The `metadata_json` attribute records the applied preview parameters, mode, calibration and fit information. When the fit is inconclusive, `focus_status` is `undetermined` and `defocus_nm` is `null`. Reopening the file runs a new analysis.
 
-输出轴序固定为 `[Y, X, qy, qx]`。其他存储顺序在导出时会重排为此顺序。若后续重构需要选区周围的照明信息，建议为离焦探针留出额外的扫描边界。
+The app protects the original file from overwrite. It writes a temporary file in the destination directory and replaces an existing destination only after confirmation and a successful write.
 
 <details>
-<summary>用 Python 核对导出的 NPY 是否与原始切片一致</summary>
+<summary>Verify an exported crop in Python</summary>
 
-以下示例使用标准轴序的原始文件，选区与主界面截图一致。可将路径和坐标替换为自己的数据。
+This example uses the bilayer screenshot and a source already in canonical axis order.
 
 ```python
 import numpy as np
@@ -123,7 +142,6 @@ source = np.load("scan.npy", mmap_mode="r", allow_pickle=False)
 crop = np.load("crop.npy", mmap_mode="r", allow_pickle=False)
 x, y, width, height = 48, 36, 128, 96
 expected = source[y:y + height, x:x + width, :, :]
-
 assert crop.shape == expected.shape
 assert crop.dtype == expected.dtype
 for row in range(height):
@@ -133,74 +151,73 @@ print(crop.shape, crop.dtype)
 
 </details>
 
-## 常见问题
+## Troubleshooting
 
-| 现象 | 建议 |
+| Symptom | What to try |
 | --- | --- |
-| 看不到 Δf，只显示 b | 检查会聚半角、扫描步长和明场盘半径是否都大于 0。只填写加速电压无法换算 nm。 |
-| 明场盘和实空间图看起来对调了 | 核对顶栏轴序和扫描尺寸，确认扫描轴与衍射轴的位置。 |
-| 拟合失败或曲线按钮不可用 | 联合拟合至少需要 32 × 32 个扫描点。检查明场盘、积分范围、镜像和结构信号，悬停查看失败原因。手动调焦后重新拟合可恢复曲线。 |
-| 提示近焦或方向未定 | 近焦时视差弱，离焦符号可能不稳定。盘外信号不足时也无法可靠判向。可对照未补偿图和另一支方向核查。 |
-| 「另存四维数据…」不可点 | 等待计算完成并确认图中有绿色选框。清除选区后，即使输入框显示全图尺寸，也需要重新框选或点击 **全选**。 |
+| Auto selected 4D-STEM for separated disks | Select **4D-NBED** explicitly. Faint, clipped or distorted disks can defeat automatic recognition. |
+| The disk is off-center or missing | Check the axis order. Set the center and BF radius manually, adjust the COM radius and refit. The radial detector needs a visible edge and a radius of at least two detector pixels. |
+| Only shear appears | Check that the semi-angle, scan step and BF radius are positive. Voltage alone cannot establish the length scale. |
+| The curve button is disabled | No automatic fit is active. Check the amber notice or hover over the fit note. Manual changes can also clear the automatic fit. |
+| The direction looks reversed | Compare the two 180° branches. If the detector and scan have different handedness, enable **Mirror qy** (`镜像 qy`) and refit. A mirror and a 180° rotation are different operations. |
+| The save button is disabled | Wait for processing to finish and draw a rectangle or select all. The full dimensions shown in the empty controls do not imply an active selection. |
 
-## 从源码运行
+## Run from source
 
-建议使用 Python 3.10 或更新版本。在项目目录中安装依赖，然后启动 GUI。
+Use Python 3.10 or newer. From the project root, run the following commands in a virtual environment.
 
 ```sh
 python -m pip install -r requirements.txt
 python icom_crop.py
 ```
 
-也可以运行 `python icom_crop.py "/path/to/data.npy"` 直接打开数据文件。
-
-### 构建与测试
-
-- [macOS arm64 构建步骤](packaging/macos/README.md)
-- [Windows x64 构建步骤](packaging/windows/README.md)
+You can pass a file directly with `python icom_crop.py "/path/to/scan.hspy"`. See the build instructions for [Apple Silicon](packaging/macos/README.md) and [Windows x64](packaging/windows/README.md).
 
 ```sh
 python -B -m unittest discover -s tests -v
 python -B icom_crop.py --smoke-test
 ```
 
-离屏自检使用临时的合成数据，完成 Qt 窗口加载、联合拟合、物理量换算、显示曲线、手动调焦和裁剪保存后退出。测试不依赖实验数据。
+The offscreen smoke test loads both synthetic examples, checks the lattice fit and calibration, changes defocus, exports a crop and checks that the separated-disk example selects virtual ADF.
 
-## 拟合原理与适用范围
+## Method and limits
 
 <details>
-<summary>查看角度约定、离焦换算、自动拟合算法与参考文献</summary>
+<summary>Rotation, defocus conversion and 4D-NBED acceptance criteria</summary>
 
-### 坐标和位移
+### Rotation and sign
 
-θ 表示从衍射坐标到扫描坐标的旋转，屏幕上以顺时针为正。默认两平面内部都是正方形采样，探测器与扫描坐标同手性。若已知两者存在镜像，可勾选 **镜像 qy**。设 q 为减去中心后的衍射坐标，T 包含可选的镜像及旋转。补偿时对每张虚拟图施加位移 **−b T q**，在扫描坐标 r 处读取原图的 r + b T q。预览像素和原始扫描点保持一一对应。
+The angle maps detector coordinates to scan coordinates. Positive angles are clockwise on screen, with X to the right and Y downward. The model assumes equal X and Y spacing within each plane. Optional detector Y reflection precedes rotation.
 
-### 从离焦剪切换算为 nm
+Minimizing squared curl of the COM field determines the angle modulo 180°. The pairs `(θ, b)` and `(θ + 180°, −b)` give the same parallax shifts. **Switch 180°** (`切换 180°`) reverses both quantities after a joint fit. With manual settings, it changes the angle only. The polarity check assumes that projected potential and ADF contrast correlate positively. Thick, magnetic or strongly diffracting samples can violate that assumption.
 
-定义 b 的单位为扫描像素 / 衍射像素。明场盘半径 R 用探测器像素表示，α 为会聚半角（mrad），s 为扫描步长（nm）。采用 Δf = −C10 的约定。小角度近似下，计算关系为
+### Physical scale
+
+Let R be the BF radius in detector pixels, α the convergence semi-angle in mrad, s the scan pitch in nm and b the signed displacement in scan pixels per detector pixel. The small-angle convention is Δf = −C10.
 
 ```text
-角采样 a (mrad/px) = α / R
-盘缘位移 (扫描 px) = b × R
-Δf (nm) = 1000 × b × R × s / α
-手动离焦对应的 b = Δf × α / (1000 × R × s)
+angular pitch (mrad / detector pixel) = α / R
+disk-edge shift (scan pixels)        = b × R
+defocus (nm)                         = 1000 × b × R × s / α
+manual shear                         = Δf × α / (1000 × R × s)
 ```
 
-输入参数和盘半径的误差会影响以 nm 表示的结果。显示的小数位数仅代表数值精度。
+Calibration errors propagate directly to the reported length. Displayed decimal places do not indicate measurement uncertainty.
 
-### 180° 方向与离焦符号
+### Fitting and rejection
 
-旋度能量对 θ 和 θ + 180° 相同，且 (θ, b) 与 (θ + 180°, −b) 产生相同位移。为给出一个可重复的推荐解，软件假设薄、非磁性样品的投影势与盘外散射正相关，利用同一数组的虚拟 ADF 判向。该假设在厚样、强多重散射、磁性样品或对比反转时可能失效。无盘外信号或相关性不足时，软件在 [−90°, 90°) 内给出约定方向并提示符号未定。单独的强度数组无法普遍保证物理唯一性。
+The app estimates the rotation from a two-component curl and divergence calculation. It uses neighboring BF views to estimate the parallax phase slope, then scores 65 fixed shear candidates by longitudinal integrated power minus transverse leakage. A local quadratic interpolation refines the maximum. The procedure does not iteratively update an object or a probe.
 
-### 自动计算
+- **Standard mode** uses a central scan window of at most 256 × 256. It can search near zero when parallax is weak. Interpret the sign near focus with caution.
+- **4D-NBED** fits the central region up to 192 × 192, repeats the fit at 80% of the fitting radius and checks two or four non-overlapping scan regions. Each region needs at least 32 × 32 scan points. The routine stops at the first failed check.
+- The NBED tests check two-dimensional structure, neighbor coherence, mirror ambiguity and a distinct interior peak. They require a phase-slope agreement of at least 0.75, a curl contrast of at least 0.40 and at least 0.75 scan pixels of predicted shift at the fitting radius. The endpoint scores must fall at least 4% below the peak.
+- Repeat fits must agree to within 12° and 20% of the main shear after matching equivalent branches. Both ADF rings must support the same direction with an absolute local correlation of at least 0.25. The broad ADF image is excluded from this vote because it contains both rings.
+- If the joint NBED fit fails, a separate full-field minimum-curl estimate can still supply a candidate angle. A missing defocus result means the data failed one or more checks. It does not establish that the probe was in focus.
 
-- **加权最小旋度**。在中心最多 256 × 256 的扫描区域内，对明场盘虚拟图归一化、加窗并计算傅里叶变换。在 0.02 至 0.20 周期/扫描像素频段，排除靠近 kx=0 的扫描行条纹。取相邻探测像素交叉谱最强的至多 128 个频率，权重为交叉谱强度的平方根。对实测 COM 的两个分量做相同加窗变换。令 C = kx Gy − ky Gx、D = kx Gx + ky Gy，求使 Σ w |C cos θ + D sin θ|² 最小的 2 × 2 实对称矩阵特征向量。方向性为 1 − λmin/λmax。
-- **非迭代离焦拟合**。相邻虚拟图的交叉谱相位斜率给出带符号的初值。以初值为中心，直接计算固定 65 个候选焦面的傅里叶位移和一阶矩。按纵向积分功率减去横向泄漏评分，对最高分附近三点做抛物线拟合。无需迭代更新物体或探针。视差拟合度衡量邻像素相位与单一剪切模型的加权一致性，不提供统计置信区间。
-- **近焦**。相位差小而视差拟合度低时，改用全场 COM 的高斯导数最小化旋度以避免少数强频率主导夹角，并在零附近的中央主瓣内直接搜索 65 个焦面。界面会提醒视差较弱，尤其需要谨慎解读接近零的离焦符号。峰值落在边界、曲线平坦、多个峰接近或相位可能缠绕时会拒绝不可靠的拟合。
-- **180° 判向**。将明场盘半径 1.35 倍至内切圆之间的散射强度求和，按该扫描点的总强度归一化。联合拟合时，对未补偿 iCOM 与这张虚拟 ADF 做随探针展宽调整的带通处理并去除行均值。选择局部相关为正的分支，相关系数绝对值低于 0.25 时显示未定。夹角和 b 的初始输入不影响自动拟合选支。
-- **预览**。用双线性插值按整数位移分组，累加各虚拟图的零阶与一阶矩。视场外以最近边界外推。COM 去均值后做傅里叶最小二乘积分，直流置零。默认预览去除 σ = 4 扫描像素的高斯背景。开启异常抑制后，补偿前以邻帧修复少量强度异常并做帧归一化，估角及成像时也抑制稀疏 COM 尖峰。非有限和负强度在预览中按零处理。
-- **限制**。拟合要求至少 32 × 32 个扫描点、可用明场盘、等角度探测器采样和足够的样品结构信号。大离焦出现相位缠绕、低信噪比、强像散、样品倾斜、边界和扫描漂移都可使结果变化。该预览用于定位和裁剪，不能替代完整像差拟合或定量相位重建。
+These thresholds are conservative implementation choices. Scan distortion, sample tilt, astigmatism, low signal, strong multiple scattering and very large shifts can invalidate the model. Use the preview for navigation and cropping. Quantitative phase or aberration measurements require separate validation.
 
-参考 [py4DSTEM 的旋度方法](https://strobe.colorado.edu/wp-content/uploads/py4dstem-a-software-package-for-multimodal-analysis-of-four-dimensional-scanning-transmission-electron-microscopy-data-analysis.pdf)、[4D-Explorer 关于 180° 判向的说明](https://fourdexplorer.readthedocs.io/en/latest/calibration/rotational_correction/additional_180.html)、[Ma 等的离焦视差传递推导](https://arxiv.org/html/2510.01493v1) 和 [abTEM 符号约定](https://abtem.github.io/doc/user_guide/appendix/conventions.html)。频率筛选、重构评分和质量阈值为本软件的实现选择。
+### Additional reading
+
+The [py4DSTEM paper](https://academic.oup.com/mam/article/27/4/712/6888063) describes COM and rotation calibration. The [4D-Explorer guide](https://fourdexplorer.readthedocs.io/en/latest/calibration/rotational_correction/additional_180.html) discusses the remaining 180° ambiguity. See also [tilt-corrected 4D-STEM imaging](https://arxiv.org/abs/2510.01493) and [abTEM sign conventions](https://abtem.github.io/doc/user_guide/appendix/conventions.html).
 
 </details>

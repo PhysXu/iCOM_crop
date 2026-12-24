@@ -108,6 +108,8 @@ class Source:
                 raise ValueError("请输入非空的四维实数数组。")
             self.shape = tuple(data.shape[i] for i in self._perm)
             self.dtype = data.dtype
+            chunks = getattr(data, "chunks", None)
+            self.scan_chunks = tuple(chunks[i] for i in self._perm[:2]) if chunks else (1, 1)
             self._data = data
             return self
         except BaseException:

@@ -69,7 +69,7 @@ def _pairs(mask):
         (np.searchsorted(views, a), np.searchsorted(views, b)) for a, b in pairs]
 
 
-def _spectra(source, p, radius, flux, replacements, report, cancel):
+def _spectra(source, p, radius, flux, replacements, report, cancel, *, with_pairs=False):
     h, w, ny, nx = source.shape
     if min(h, w) < 32:
         raise ValueError('联合拟合需要至少 32 × 32 个扫描点。')
@@ -125,7 +125,8 @@ def _spectra(source, p, radius, flux, replacements, report, cancel):
         crosses.append(total)
     k = np.stack((fx[sel], fy[sel]/p.aspect))
     coords = (qx-p.center_x, qy-p.center_y)
-    return freq, np.array(crosses), k, coords, win, sel, (x0, y0, bw, bh)
+    result = freq, np.array(crosses), k, coords, win, sel, (x0, y0, bw, bh)
+    return result + (pairs,) if with_pairs else result
 
 
 def _curl_angle(pair, p, k, strength, keep, window, sel, region):
@@ -186,17 +187,21 @@ def _corr(im, reference, blur):
     return float(np.mean(x*y)) if x is not None and y is not None else 0.
 
 
-def _direction(pair, p, theta, df, radius, references):
+def _direction(pair, p, theta, df, radius, references, *, dual=False):
     im = integrate(*rotate(*pair, theta, p.flip_y), p)
     extent = abs(df)*radius/min(1., p.aspect)
     blur = max(.5, min(extent/4, min(im.shape)/32))
     scores = [(name, _corr(im, ref, blur)) for name, ref in references]
     valid = [(name, score) for name, score in scores if abs(score) >= .25]
+    if dual and len(valid) < 2:
+        return theta, df, '虚拟 ADF 双环证据不足，方向与离焦符号未定', False
     if valid and all(v*valid[0][1] > 0 for _, v in valid):
         if valid[0][1] < 0:
             theta, df = opposite_angle(theta), -df
         text = '  ·  '.join(f'{name}  r={abs(value):.2f}' for name, value in valid)
         return theta, df, text, True
+    if dual:
+        return theta, df, '虚拟 ADF 双环方向冲突，方向与离焦符号未定', False
     return theta, df, '虚拟 ADF 证据不足，方向与离焦符号未定', False
 
 
@@ -273,3 +278,133 @@ def fit_focus(source, p, disk_radius, raw, flux, refs=(), replacements=None,
                                 p, report, cancel, near)
     return FocusFit(theta, df, estimate, agreement, contrast, grid, scores,
                     reason, resolved, len(keep), len(coords[0]), region, near)
+
+
+class _ScanWindow:
+    """Read a rectangular scan subset without copying the diffraction cube."""
+
+    def __init__(self, source, region):
+        self.source = source
+        self.dtype = source.dtype
+        self.x, self.y, w, h = region
+        self.shape = (h, w, *source.shape[-2:])
+
+    def read(self, y, yy, x, xx):
+        return self.source.read(self.y+y, self.y+yy, self.x+x, self.x+xx)
+
+
+def _nbed_support(freq, pairs, crosses, k, strength, keep):
+    """Check that two independent spatial directions support coherent shifts."""
+    weights = strength[keep]**1.5
+    ks = k[:, keep]
+    eig = np.linalg.eigvalsh((ks*weights) @ ks.T)
+    if eig[1] <= 0 or eig[0] < .08*eig[1]:
+        raise ValueError('有效结构近似单向，无法同时区分旋转与镜像。')
+    # Bound the cross power by the corresponding neighbour auto powers.
+    # Use the exact pairs, including on large, subsampled detectors.
+    power = np.abs(freq[:, keep].astype(np.complex128))**2
+    for cross, (a, b) in zip(crosses, pairs):
+        energy = (power[a]+power[b]).sum(axis=0) * .5
+        coherent = np.sum(abs(cross[keep])*weights)
+        if coherent <= .32*np.sum(energy*weights):
+            raise ValueError('相邻明场视图的相干信号不足，离焦不可辨。')
+
+
+def _nbed_trial(source, p, radius, raw, flux, replacements, region, report, cancel):
+    """Independent angular support / scan region trial. No near-focus fallback."""
+    check(cancel)
+    x, y, w, h = region
+    sub = _ScanWindow(source, region)
+    dose = flux[y:y+h, x:x+w]
+    fields = tuple(v[y:y+h, x:x+w] for v in raw)
+    fixes = {(i-y, j-x): (u-y, v-x) for (i, j), (u, v) in replacements.items()
+             if y <= i < y+h and x <= j < x+w}
+    f, crosses, k, coords, win, sel, local, pairs = _spectra(
+        sub, p, radius, dose, fixes, report, cancel, with_pairs=True)
+    strength = np.abs(crosses).sum(axis=0)
+    if not np.isfinite(strength).all() or strength.max() <= 0:
+        raise ValueError('明场盘内缺少随扫描变化的结构信号。')
+    strength /= strength.max()
+    keep = np.argsort(-strength)[:128]
+    _nbed_support(f, pairs, crosses, k, strength, keep)
+    theta, contrast = _curl_angle(fields, p, k, strength, keep, win, sel, local)
+    if contrast < .4:
+        raise ValueError('最小旋度角不稳定，请检查镜像与扫描轴序。')
+    estimate, agreement, phase = _slope(crosses, k, strength, theta, p.flip_y)
+    if phase < .12 or abs(estimate)*radius < .75:
+        raise ValueError('未检出足够视差，无法区分近焦与弱信号。')
+    if phase > 2.5 or abs(estimate)*radius >= .4*min(w, h*p.aspect):
+        raise ValueError('相邻相位可能缠绕或补偿位移过大。')
+    if agreement < .75:
+        raise ValueError('相邻视图的相位差与单一离焦模型不一致。')
+    # Fit the best possible reflected orientation analytically. An equivalent
+    # handedness must not be silently accepted on nearly 1-D structure.
+    mirror = sum(_slope(crosses, k, strength, t, not p.flip_y)[1] for t in (0., 90.))
+    if agreement - mirror < .08:
+        raise ValueError('正反镜像拟合同样显著，无法可靠定角。')
+    focus, grid, scores = _profile(f[:, keep], coords, k[:, keep], theta, estimate,
+                                   p, report, cancel)
+    if abs(focus)*radius < .75:
+        raise ValueError('补偿峰接近零位移，未检出可分辨的离焦。')
+    if max(scores[0], scores[-1]) > .96 or abs(focus-estimate) > .18*abs(estimate):
+        raise ValueError('离焦曲线缺少稳定的内部峰，或峰位与相位斜率不符。')
+    return FocusFit(theta, focus, estimate, agreement, contrast, grid, scores,
+                    '', False, len(keep), len(coords[0]), region, False)
+
+
+def _nbed_consistent(main, trial):
+    # Compare the two coupled representations (θ, b) and (θ+180°, −b).
+    delta = math.radians(main.angle - trial.angle)
+    cosine = math.cos(delta)
+    b = trial.shear if cosine >= 0 else -trial.shear
+    return (abs(cosine) >= math.cos(math.radians(12.)) and
+            abs(main.shear-b) <= .20*abs(main.shear))
+
+
+def fit_nbed(source, p, disk_radius, raw, flux, refs=(), replacements=None,
+             report=lambda v: None, cancel=None):
+    """Conservative NBED fit using repeated, independent parallax measurements.
+
+    The cutoffs are rejection heuristics, not confidence probabilities. In
+    particular a near-zero shift never establishes that the probe was focused.
+    The optional references are disjoint virtual annuli of this same scan.
+    """
+    check(cancel)
+    p.validate(source.shape)
+    radius = min(disk_radius or p.radius_px, p.radius_px or disk_radius)
+    if not math.isfinite(radius) or radius <= 0:
+        raise ValueError('请先指定明场盘半径。')
+    # Limit the working set. Only one spectra buffer is alive at a time.
+    h, w = source.shape[:2]
+    bh, bw = min(h, 192), min(w, 192)
+    y, x = (h-bh)//2, (w-bw)//2
+    if min(bh, bw) < 32 or max(bh, bw) < 64:
+        raise ValueError('分区验证至少需要两个 32 × 32 的扫描区域。')
+    full = (x, y, bw, bh)
+    regions = [('主拟合', full, radius), ('缩小积分半径', full, .80*radius)]
+    # Use disjoint halves for small scans and four quadrants for larger ones.
+    nx = 2 if bw >= 96 or (bw >= bh and bw >= 64) else 1
+    ny = 2 if bh >= 96 or (bh > bw and bh >= 64) else 1
+    for j in range(ny):
+        for i in range(nx):
+            region = (x+i*bw//nx, y+j*bh//ny, bw//nx, bh//ny)
+            regions.append((f'扫描分区 {j*nx+i+1}', region, radius))
+
+    for index, (label, region, r) in enumerate(regions):
+        try:
+            trial = _nbed_trial(source, p, r, raw, flux, replacements or {}, region,
+                                lambda v: report((index+v)/len(regions)), cancel)
+        except ValueError as exc:
+            raise ValueError(f'{label}未通过。{exc}') from exc
+        if index == 0:
+            main = trial
+        elif not _nbed_consistent(main, trial):
+            raise ValueError(f'{label}与主拟合的夹角或离焦不一致。')
+    check(cancel)
+    # A single bright Bragg ring can invert with diffraction conditions.
+    # Require independent annuli to support the same polarity.
+    theta, _, reason, resolved = _direction(raw, p, main.angle, main.shear, radius,
+                                             refs, dual=True)
+    if theta != main.angle:
+        main = main.opposite()
+    return replace(main, direction=reason, resolved=resolved)

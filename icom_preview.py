@@ -8,9 +8,10 @@ import math
 import numpy as np
 from scipy.ndimage import gaussian_filter, median_filter, distance_transform_edt
 
-from icom_core import (Parameters, check, compute_com, estimate_rotation,
+from icom_core import (Parameters, check, compute_com, spatial_curl,
                        integrate, rotate, sample_disk)
-from icom_focus import FocusFit, fit_focus
+from icom_focus import FocusFit, fit_focus, fit_nbed
+from icom_nbed import refine_disk, virtual_masks
 
 CACHE_LIMIT = 240 * 1024**2
 
@@ -38,21 +39,23 @@ def reverse(angle):
     return angle - 180 if angle >= 0 else angle + 180
 
 
-def resolve(gx, gy, p, references):
+def resolve(gx, gy, p, references, *, nbed=False):
     """Estimate the angle from curl, then choose the sign by independent ADF contrast."""
     try:
-        theta = estimate_rotation(gx, gy, p)
+        theta, contrast = spatial_curl(gx, gy, p)
+        if nbed and contrast < .12:
+            return p.rotation_deg, '方向性不足，角度未定', False
     except ValueError as exc:
         return p.rotation_deg, str(exc), False
     image = integrate(*rotate(gx, gy, theta, p.flip_y), p)
     scores = [(name, band_correlation(image, ref)) for name, ref in references]
-    limit = max(0.12, 4 / math.sqrt(max(1, image.size/16)))
+    limit = max(.25 if nbed else .12, 4 / math.sqrt(max(1, image.size/16)))
     strong = [(name, r) for name, r in scores if abs(r) >= limit]
-    if strong and all(np.sign(r) == np.sign(strong[0][1]) for _, r in strong):
+    if len(strong) >= (2 if nbed else 1) and all(np.sign(r) == np.sign(strong[0][1]) for _, r in strong):
         if strong[0][1] < 0:
             theta = reverse(theta)
         return theta, '  ·  '.join(f'{name}  r={abs(r):.2f}' for name, r in strong), True
-    why = '参考方向冲突' if strong else '参考信号不足'
+    why = '参考方向冲突' if len(strong) >= 2 else '参考信号不足'
     return theta, why + '，方向与离焦符号未定', False
 
 
@@ -82,6 +85,25 @@ class Analysis:
     cache: object
     origin: tuple
     stamp: tuple
+    mode: str = "auto"
+    nbed: bool = False
+    detected: tuple = ()
+
+    @property
+    def direction_refs(self):
+        if not self.nbed:
+            return self.refs
+        # The broad ADF overlaps both rings. Never count that same signal twice.
+        return [(name, ref) for name, ref in self.refs if name in ('ADF 内环', 'ADF 外环')]
+
+    @property
+    def fallback(self):
+        # A constant (or absent) detector image is no help for choosing a crop.
+        for target in ('虚拟 ADF', 'Bragg 暗场', '虚拟 BF', 'ADF 内环', 'ADF 外环'):
+            for name, image in self.refs:
+                if name == target and np.ptp(image) > 0:
+                    return name
+        return '未补偿 iCOM'
 
 
 @dataclass
@@ -113,18 +135,46 @@ class _Buffer:
         return self.data[y:yy, x:xx]
 
 
-def prepare(source, spec, progress, cancel):
+def _read_tiles(source, frames):
+    """Match compressed HDF5 scan chunks when they fit the read budget."""
+    h, w = source.shape[:2]
+    cy, cx = getattr(source, 'scan_chunks', (1, 1))
+    if cy*cx > frames:
+        cy, cx = 1, 1
+    cols = min(w, max(cx, frames//(cy*cx)*cx))
+    rows = max(cy, frames//(cols*cy)*cy)
+    for y in range(0, h, rows):
+        for x in range(0, w, cols):
+            yield y, min(h, y+rows), x, min(w, x+cols)
+
+
+def prepare(source, spec, progress, cancel, mode='auto', disk_override=None):
+    """Classify the sampled pattern and integrate all virtual detectors in one pass."""
+    if mode not in ('auto', 'stem', 'nbed'):
+        raise ValueError('未知的处理模式。')
     check(cancel)
     h, w, ny, nx = source.shape
-    avg, (cx, cy, r) = sample_disk(source, cancel)
+    avg, original = sample_disk(source, cancel)
+    detected, masks = original, []
+    nbed = mode == 'nbed' or disk_override is not None
+    if mode != 'stem':
+        refined = refine_disk(avg, original)
+        # Geometry is only a hint. A small BF disk alone is not proof of NBED.
+        if nbed or 0 < refined[2] <= .15*min(ny, nx):
+            masks = virtual_masks(avg, disk_override or refined)
+            if nbed or any(name == 'Bragg 暗场' for name, _ in masks):
+                detected, nbed = refined, True
+            else:
+                masks = []
+    cx, cy, r = disk_override or detected
     p = Parameters(round(cx, 3), round(cy, 3), round(1.12*r, 3))
-    refs = []
-    radial = np.hypot(np.arange(ny)[:, None]-cy, np.arange(nx)-cx)
-    outer = min(cx+.5, cy+.5, nx-cx-.5, ny-cy-.5)
-    annulus = (radial >= 1.35*r) & (radial <= outer)
-    make_adf = r > 0 and outer > 1.6*r and annulus.sum() >= 8
-    # The optional cache is the small detector box needed by the preview only.
-    # Export never uses this buffer.
+    if not nbed:
+        radial = np.hypot(np.arange(ny)[:, None]-cy, np.arange(nx)-cx)
+        outer = min(cx+.5, cy+.5, nx-cx-.5, ny-cy-.5)
+        annulus = (radial >= 1.35*r) & (radial <= outer)
+        if r > 0 and outer > 1.6*r and annulus.sum() >= 8:
+            masks = [('虚拟 ADF', annulus)]
+    # Only the disk neighbourhood is cached. Export always reopens the source.
     margin = p.radius_px + .75 if p.radius_px else max(ny, nx)
     y0, y1 = max(0, math.ceil(p.center_y-margin)), min(ny, math.floor(p.center_y+margin)+1)
     x0, x1 = max(0, math.ceil(p.center_x-margin)), min(nx, math.floor(p.center_x+margin)+1)
@@ -132,35 +182,29 @@ def prepare(source, spec, progress, cancel):
     cache = None
     if math.prod(shape)*source.dtype.itemsize <= CACHE_LIMIT:
         cache = _Buffer(np.empty(shape, source.dtype))
-    if make_adf:
-        adf = np.zeros((h, w), float)
-    if cache or make_adf:
-        frames = max(1, 24*1024**2//(ny*nx*max(4, source.dtype.itemsize)))
-        rows = max(1, frames//w)
+    refs = [(name, np.zeros((h, w), float)) for name, _ in masks]
+    if masks:
+        matrix = np.stack([mask.ravel() for _, mask in masks], axis=1).astype('f')
+    if cache or masks:
+        frames = max(1, 32*1024**2//(ny*nx*max(4, source.dtype.itemsize)))
         done = 0
-        for y in range(0, h, rows):
-            yy = min(h, y+rows)
-            for x in range(0, w, frames):
-                check(cancel)
-                xx = min(w, x+frames)
-                a = source.read(y, yy, x, xx)
-                if cache:
-                    cache.data[y:yy, x:xx] = a[..., y0:y1, x0:x1]
-                if make_adf:
-                    v = np.asarray(a, dtype=np.float32, order='C')
-                    if not (v.min() >= 0 and np.isfinite(v.max())):
-                        v = np.nan_to_num(np.maximum(v, 0.), copy=False, posinf=0)
-                    # Normalize by measured dose to limit scan-current artefacts.
-                    signal = v.reshape(-1, ny*nx) @ annulus.ravel().astype('f')
-                    dose = v.sum(axis=(2, 3), dtype=np.float64)
-                    np.divide(signal.reshape(dose.shape), dose, where=dose > 0,
-                              out=adf[y:yy, x:xx])
-                done += (yy-y)*(xx-x)
-                progress(done/(h*w))
-    if make_adf:
-        refs.append(('虚拟 ADF', adf))
+        for y, yy, x, xx in _read_tiles(source, frames):
+            check(cancel)
+            a = source.read(y, yy, x, xx)
+            if cache:
+                cache.data[y:yy, x:xx] = a[..., y0:y1, x0:x1]
+            if masks:
+                v = np.asarray(a, dtype=np.float32, order='C')
+                if not (v.min() >= 0 and np.isfinite(v.max())):
+                    v = np.nan_to_num(np.maximum(v, 0.), copy=False, posinf=0)
+                signal = (v.reshape(-1, ny*nx) @ matrix).reshape(yy-y, xx-x, -1)
+                dose = v.sum(axis=(2, 3), dtype=np.float64)
+                for i, (_, out) in enumerate(refs):
+                    np.divide(signal[..., i], dose, where=dose > 0, out=out[y:yy, x:xx])
+            done += (yy-y)*(xx-x)
+            progress(done/(h*w))
     return Analysis(spec, source.shape, source.dtype, avg, (cx, cy, r), p, refs, cache,
-                    (x0, y0), file_stamp(source.path))
+                    (x0, y0), file_stamp(source.path), mode, nbed, detected)
 
 
 def _choose_buffer(source, info, p):
@@ -207,11 +251,17 @@ def reconstruct(source, info, p, progress, cancel, previous=None, auto=False, cl
     fit, notice = None, ''
     if focus:
         try:
-            fit = fit_focus(src, local, info.disk[2], (gx, gy), flux, info.refs,
-                            _dropouts(flux) if clean else {},
-                            lambda v: progress(.45+.25*v), cancel)
+            fitter = fit_nbed if info.nbed else fit_focus
+            if info.nbed and not info.disk[2]:
+                raise ValueError('未识别明场盘，请指定中心和盘半径后重新拟合。')
+            candidate = fitter(src, local, info.disk[2], (gx, gy), flux, info.direction_refs,
+                               _dropouts(flux) if clean else {},
+                               lambda v: progress(.45+.25*v), cancel)
+            if info.nbed and not candidate.resolved:
+                raise ValueError('两个 ADF 环未能一致确定方向，离焦符号未定。')
+            fit = candidate
         except ValueError as error:
-            if strict:
+            if strict and not info.nbed:
                 raise
             notice = str(error)
     elif swap and previous and previous.fit:
@@ -221,14 +271,17 @@ def reconstruct(source, info, p, progress, cancel, previous=None, auto=False, cl
     if fit is not None:
         p = replace(p, rotation_deg=round(fit.angle, 3), shear=round(fit.shear, 6))
         reason, resolved = fit.direction, fit.resolved
-    elif auto:
+    elif auto or (info.nbed and focus):
         if focus:
             p = replace(p, shear=0.)
-        theta, reason, resolved = resolve(gx, gy, p, info.refs)
+        theta, reason, resolved = resolve(gx, gy, p, info.direction_refs, nbed=info.nbed)
         p = replace(p, rotation_deg=round(theta, 3))
     elif (reuse and previous.filtered == clean and previous.p.rotation_deg == p.rotation_deg
           and previous.p.flip_y == p.flip_y and previous.p.aspect == p.aspect):
         reason, resolved = previous.direction, previous.resolved
+    if info.nbed and previous and previous.notice and not focus and not p.shear:
+        # Re-estimating the angle does not turn an inconclusive fit into 0 nm.
+        notice = previous.notice
     plain = integrate(*rotate(gx, gy, p.rotation_deg, p.flip_y), p)
     corrected = plain
     if p.shear:

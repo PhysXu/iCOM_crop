@@ -87,3 +87,41 @@ def generate_demo(path):
         data[:, :, iy, ix] = rng.poisson(counts)
     with open(path, 'wb') as output:
         np.save(output, data, allow_pickle=False)
+
+
+def generate_nbed_demo(path):
+    """A separated-disk scan with COM contrast and no imposed parallax.
+
+    Synthetic illustration of the uncertainty fallback, not a multislice model.
+    The scan has a folded edge, round voids and differently oriented domains.
+    """
+    rng = np.random.default_rng(163)
+    h, w, n = 120, 144, 64
+    y, x = np.indices((h, w))
+    centers = rng.uniform((0, 0), (w, h), (36, 2))
+    distance = (x[..., None]-centers[:, 0])**2 + (y[..., None]-centers[:, 1])**2
+    domains = np.argmin(distance, axis=-1)
+    crystal = rng.uniform(.65, 1.22, len(centers))[domains]
+    phi = crystal * expit((x-.28*y-8-4*np.sin(.14*y))/1.2)
+    phi += .54*expit((y+.32*x-82+5*np.cos(x/12))/1.3)
+    for cx, cy, r in ((65, 54, 14), (87, 67, 5), (110, 30, 8), (50, 98, 4)):
+        phi *= expit((np.hypot(x-cx, y-cy)-r)/.9)
+    phi = gaussian_filter(phi, .9)
+    gy, gx = np.gradient(phi)
+    yy, xx = np.indices((n, n)) - (n-1)/2
+    r = np.hypot(xx, yy)
+    disk = 3000*expit((3.9-r)/.24)
+    angle = np.deg2rad(38.)
+    dx = np.cos(angle)*xx - np.sin(angle)*yy
+    dy = np.cos(angle)*yy + np.sin(angle)*xx
+    diffuse = 8*np.exp(-r/12.)
+    spots = sum(62*expit((3.9-np.hypot(xx-20*np.cos(a), yy-20*np.sin(a)))/.22)
+                for a in np.arange(6)*np.pi/3)
+    # Write bounded scan strips so the demo needs no full in-memory cube.
+    output = np.lib.format.open_memmap(path, 'w+', dtype='uint16', shape=(h, w, n, n))
+    for i in range(h):
+        gradient = gx[i, :, None, None]*dx + gy[i, :, None, None]*dy
+        counts = disk*(1+.26*gradient) + .25 + phi[i, :, None, None]*(diffuse+spots)
+        output[i] = rng.poisson(np.maximum(counts, 0.))
+    output.flush()
+    del output

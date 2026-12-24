@@ -14,6 +14,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 APP = "iCOM Crop"
+VERSION = (HERE.parent / "VERSION").read_text(encoding="ascii").strip()
 PYZIP = "python-3.12.10-embed-amd64.zip"
 PYHASH = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 
@@ -86,7 +87,7 @@ def install(wheel, runtime, licenses):
 def copy_app(stage):
     app = stage / "runtime" / "app"
     app.mkdir(parents=True, exist_ok=True)
-    for module in SRC.glob("icom_*.py"):
+    for module in SRC.glob("icom*.py"):
         shutil.copyfile(module, app / module.name)
     shutil.copytree(SRC / "icons", app / "icons", dirs_exist_ok=True)
     shutil.copyfile(HERE / "start_gui.py", stage / "runtime" / "start_gui.py")
@@ -130,6 +131,15 @@ def check(stage):
         raise ValueError(f"Missing runtime components {required - names}")
     if not any(p.name.startswith("sip.") and p.suffix == ".pyd" for p in files):
         raise ValueError("Missing PyQt5-sip")
+    with pefile.PE(str(stage / (APP + ".exe"))) as launcher:
+        fixed = launcher.VS_FIXEDFILEINFO[0]
+        fields = launcher.FileInfo[0][0].StringTable[0].entries
+        for key in ("FileVersion", "ProductVersion"):
+            ms = getattr(fixed, key + "MS")
+            ls = getattr(fixed, key + "LS")
+            if (f"{ms >> 16}.{ms & 65535}.{ls >> 16}" != VERSION or ls & 65535
+                    or fields[key.encode("ascii")].decode("ascii") != VERSION):
+                raise ValueError(f"Launcher version differs from {VERSION}. Rebuild launcher.res and the EXE.")
     imports = defaultdict(set)
     exports = {}
     count = 0

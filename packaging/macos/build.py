@@ -13,6 +13,7 @@ import sysconfig
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = 'iCOM Crop'
+VERSION = (HERE.parent / 'VERSION').read_text(encoding='ascii').strip()
 
 
 def add_licenses(contents):
@@ -69,6 +70,9 @@ def build(folder):
             "hiddenimports = ['PyQt5.sip', 'pkgutil']\n" if not suffix else "")
     plugin_root = Path('PyQt5/Qt5/plugins')
     extra = []
+    for module in sorted(ROOT.glob('icom*.py')):
+        if module.stem != 'icom_crop':
+            extra.extend(['--hidden-import', module.stem])
     for rel in ('platforms/libqcocoa.dylib', 'platforms/libqoffscreen.dylib',
                 'styles/libqmacstyle.dylib', 'imageformats/libqsvg.dylib',
                 'iconengines/libqsvgicon.dylib'):
@@ -88,8 +92,8 @@ def build(folder):
     contents = app / 'Contents'
     plist = contents / 'Info.plist'
     info = plistlib.loads(plist.read_bytes())
-    info.update(CFBundleDisplayName=NAME, CFBundleShortVersionString='1.0',
-                CFBundleVersion='1', LSMinimumSystemVersion='14.0',
+    info.update(CFBundleDisplayName=NAME, CFBundleShortVersionString=VERSION,
+                CFBundleVersion=VERSION, LSMinimumSystemVersion='14.0',
                 NSHighResolutionCapable=True,
                 NSDesktopFolderUsageDescription='读取选定的四维扫描数据和同名标定文件，保存裁剪结果。')
     plist.write_bytes(plistlib.dumps(info))
