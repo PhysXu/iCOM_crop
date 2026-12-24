@@ -22,6 +22,12 @@ ENGLISH = {
     '分离衍射盘  ·  4D-NBED': 'Separated disks  ·  4D-NBED',
     '打开数据…': 'Open data…',
     '轴序': 'Axes',
+    '自动检测轴序': 'Auto Detect Axes',
+    '重新检测轴序和镜像，替换当前的手动设置。': 'Detect axes and mirror again. This replaces manual settings.',
+    '待检测': 'Waiting',
+    '检测详情': 'Detection details',
+    '正在检测扫描轴和衍射轴…': 'Detecting scan and detector axes…',
+    '正在比较镜像…': 'Comparing mirror settings…',
     '帮助': 'Help',
     '更新 iCOM': 'Update iCOM',
     '使用当前参数计算预览，保持选区': 'Apply the current parameters and keep the crop.',
@@ -195,5 +201,8 @@ HELP = (
     "5. Drag to select a crop. Drag the edges to resize and use the arrow keys to move it. "
     "X and Y start at zero. Save 4D data as… keeps every original pattern and its data type.\n\n"
     "6. For separated diffraction disks, select 4D-NBED. The app checks parallax, two fitting radii, scan regions and ADF polarity. "
-    "If defocus is undetermined, use the virtual ADF preview to crop. A zero setting means no correction was applied."
+    "If defocus is undetermined, use the virtual ADF preview to crop. A zero setting means no correction was applied.\n\n"
+    "7. The app detects planes and compares mirror settings on open. If uncertain it keeps the stored order "
+    "and leaves the mirror off. Check Detection details. Change Axes or Mirror qy and refit manually. "
+    "Auto Detect Axes restores automatic settings."
 )

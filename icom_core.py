@@ -261,8 +261,8 @@ def integrate(gx, gy, params):
     return fft.irfft2(spectrum, s=(h, w))
 
 
-def spatial_curl(gx, gy, params):
-    """Angle minimizing smoothed curl, in the principal interval [-90°, 90°)."""
+def _curl_system(gx, gy, params):
+    """Gram matrix of curl and divergence, for isotropic Gaussian derivatives."""
     if min(gx.shape) < 4:
         raise ValueError("估角至少需要 4 × 4 个扫描点。")
     sx, sy = 1., params.aspect
@@ -278,6 +278,21 @@ def spatial_curl(gx, gy, params):
     margin = min(4, min(gx.shape)//4)
     pair = np.stack([xy-yx, xx+yy])[:, margin:-margin, margin:-margin].reshape(2, -1)
     vals, vecs = np.linalg.eigh(pair @ pair.T)
+    return vals, vecs
+
+
+def curl_energy(gx, gy, params):
+    """Minimum curl fraction, or None when there is no gradient signal."""
+    if min(gx.shape) < 4:
+        return None
+    vals, _ = _curl_system(gx, gy, params)
+    total = float(vals.sum())
+    return max(0., float(vals[0])/total) if total > 0 else None
+
+
+def spatial_curl(gx, gy, params):
+    """Angle minimizing smoothed curl, in the principal interval [-90°, 90°)."""
+    vals, vecs = _curl_system(gx, gy, params)
     if vals[1] <= 0 or vals[1]-vals[0] < 0.025*vals[1]:
         raise ValueError("方向性太弱，无法稳定估角。请检查数据与衍射积分区域。")
     angle = math.degrees(math.atan2(*vecs[::-1, 0]))

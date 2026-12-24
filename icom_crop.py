@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import sys
 import tempfile
@@ -16,6 +16,8 @@ from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal, QLocale, QRectF, QPoin
 from PyQt5.QtGui import QPainterPath, QColor, QIcon, QPainter, QPen, QPixmap, QKeySequence, QPalette
 
 from icom_core import Calibration, Parameters
+from icom_axes import detect_axes
+from icom_axis_dialog import AxisReview, AxisDialog, indices
 from icom_i18n import HELP, apply_labels, static_bindings, translate
 from icom_demo import generate_demo, generate_nbed_demo
 from icom_import import choose_source, axis_options
@@ -304,10 +306,11 @@ class MainWindow(W.QWidget):
         self.setWindowTitle('iCOM Crop   ·   4D-STEM')
         self.setAcceptDrops(True)
         self.setWindowIcon(QIcon(logo()))
-        self.setMinimumSize(1020, 625)
+        self.setMinimumSize(1020, 645)
         rect = W.QApplication.primaryScreen().availableGeometry()
         self.resize(min(1220, rect.width()-44), min(858, rect.height()-40))
-        self.job = self.info = self.result = None
+        self.job = self.info = self.result = self.axis_review = None
+        self.manual_flip = False
         self.closing = self.syncing = self.is_demo = False
         self.temp = tempfile.TemporaryDirectory(prefix='icom-')
         self.demo_path = str(Path(self.temp.name)/'lattice.npy')
@@ -410,9 +413,19 @@ class MainWindow(W.QWidget):
         examples.setMenu(menu)
         bar.addLayout(row(mark, label('iCOM Crop', 'brand'), 4,
                           button('打开数据…', self.open_file), self.regime, 3, (desc, 1),
-                          label('轴序', 'muted'), self.axes, 4,
                           examples, button('帮助', self.help, 'link'), self.language, gap=6))
         outer.addWidget(self.top)
+        self.axes_bar, layout = panel('top', 0)
+        layout.setContentsMargins(19, 7, 17, 8)
+        self.detect_button = button('自动检测轴序', self.redetect, 'apply', '重新检测轴序和镜像，替换当前的手动设置。')
+        self.axis_badge = label('待检测', 'tag')
+        self.axis_text = label('', 'muted')
+        self.axis_text.setMinimumWidth(50)
+        self.axis_text.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Preferred)
+        self.axis_details = button('检测详情', self.axis_dialog, 'link')
+        layout.addLayout(row(label('轴序', 'strong'), self.axes, self.detect_button,
+                             6, self.axis_badge, (self.axis_text, 1), self.axis_details, gap=10))
+        outer.addWidget(self.axes_bar)
         self.content = W.QWidget()
         body = W.QHBoxLayout(self.content)
         body.setContentsMargins(14, 13, 14, 0)
@@ -570,7 +583,7 @@ class MainWindow(W.QWidget):
         v.addLayout(row(label('角度 (°)'), (q, 1), button('切换 180°', self.turn, hint='联合拟合时同时反转离焦符号以保持视差位移，手动模式只改角度。')))
         self.flip = W.QCheckBox('镜像 qy')
         self.flip.setToolTip('在旋转前翻转探测器 Y 分量。改变后请重新估角。')
-        self.flip.toggled.connect(self.changed)
+        self.flip.toggled.connect(self.mirror_changed)
         self.evidence = label('用 ADF 相关性判断方向', 'muted')
         self.evidence.setWordWrap(True)
         self.evidence.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -620,7 +633,7 @@ class MainWindow(W.QWidget):
         free = self.job is None
         self.top.setEnabled(free)
         self.content.setEnabled(free and self.info is not None)
-        self.axes.setEnabled(free and self.info is not None and not self.is_demo)
+        self.axes_bar.setEnabled(free and self.info is not None)
         self.save.setEnabled(free and self.canvas.roi is not None)
         self.stop.setVisible(not free)
         self.progress.setVisible(not free)
@@ -708,7 +721,8 @@ class MainWindow(W.QWidget):
         try:
             spec = choose_source(self, Path(path).expanduser().absolute())
             if spec:
-                self.load(spec)
+                manual = spec.pop("_manual_axes", False)
+                self.load(spec, manual=manual)
         except (OSError, ValueError) as e:
             self.warn(e)
 
@@ -718,42 +732,97 @@ class MainWindow(W.QWidget):
     def demo_nbed(self):
         self.load(dict(path=self.nbed_path, axes='YXyx'), True)
 
+    def axis_dialog(self):
+        if self.info and self.axis_review and not self.job:
+            AxisDialog(self).exec_()
+
+    def mirror_changed(self):
+        if not self.syncing:
+            self.manual_flip = True
+            self.changed()
+
+    def axis_status(self):
+        if not self.axis_review:
+            return
+        r = self.axis_review
+        state, line = r.status(self.info.spec['axes'], self.flip.isChecked(),
+                               self.manual_flip, self.lang == 'en')
+        warn = not r.manual and not r.detection.confident
+        if not self.manual_flip and (r.mirror is None or r.mirror.choice is None):
+            warn = True
+        self.axis_badge.setText(state)
+        self.axis_badge.setStyleSheet('background:#fff3dd;color:#83440a;' if warn else '')
+        self.axis_text.setText(line)
+        self.axis_text.setToolTip(line)
+
     def change_axes(self):
-        if self.info and self.axes.currentData() != self.info.spec['axes']:
-            self.load(dict(self.info.spec, axes=self.axes.currentData()))
+        if (self.info and not self.job and
+                (self.axes.currentData() != self.info.spec['axes'] or
+                 (not self.axis_review.detection.confident and not self.axis_review.manual))):
+            self.load(dict(self.info.spec, axes=self.axes.currentData()), self.is_demo,
+                      preserve=True, manual=True)
+
+    def redetect(self):
+        if self.info and not self.job:
+            self.load(self.info.spec, self.is_demo, preserve=True, rescan=True)
 
     def change_regime(self):
         if self.info and not self.job and self.regime.currentData() != self.info.mode:
-            self.load(self.info.spec, self.is_demo, preserve=True)
+            self.load(self.info.spec, self.is_demo, preserve=True, manual=self.axis_review.manual,
+                      keep_mirror=self.manual_flip)
 
-    def load(self, spec, demo=False, preserve=False):
+    def load(self, spec, demo=False, preserve=False, manual=False, rescan=False, keep_mirror=False):
         mode = 'auto' if demo and not preserve else self.regime.currentData()
         old_info = self.info if preserve else None
+        prior = self.axis_review if old_info and not rescan else None
+        override = self.flip.isChecked() if keep_mirror else False
+
         def work(report, cancel):
             if demo and not Path(spec['path']).exists():
                 report('正在生成示例…', 0.)
                 generate = generate_nbed_demo if spec['path'] == self.nbed_path else generate_demo
                 generate(spec['path'])
             stamp = file_stamp(spec['path'])
-            with Source(**spec) as source:
-                report('正在定位明场盘…', 0.)
+            if old_info:
+                check_unchanged(old_info)
+            if prior:
+                detection = prior.detection
+            else:
+                def detecting(v):
+                    report('正在检测扫描轴和衍射轴…', .18*v)
+                detecting(0.)
+                with Source(**spec) as stored:
+                    detection = detect_axes(stored, detecting, cancel)
+            active = dict(spec, axes=spec['axes'] if manual else detection.axes)
+            with Source(**active) as source:
+                report('正在定位明场盘…', .18)
                 def reading(v):
-                    report(f'正在读取衍射数据和计算虚拟 ADF   {v:.0%}', v*.65)
-                if old_info:
-                    check_unchanged(old_info)
-                info = prepare(source, spec, reading, cancel, mode)
+                    report(f'正在读取衍射数据和计算虚拟 ADF   {v:.0%}', .18+.43*v)
+                info = prepare(source, active, reading, cancel, mode)
+                test_mirror = not keep_mirror and (manual or detection.confident)
                 def rendering(v):
-                    report('正在拟合离焦与夹角…' if .45 < v < .70 else '正在计算 COM 与 iCOM…', .65+.35*v)
-                result = reconstruct(source, info, info.initial, rendering, cancel,
-                                     auto=True, focus=True)
+                    msg = ('正在比较镜像…' if test_mirror and .45 < v <= .55 else
+                           '正在拟合离焦与夹角…' if .45 < v < .70 else '正在计算 COM 与 iCOM…')
+                    report(msg, .61+.39*v)
+                initial = replace(info.initial, flip_y=override)
+                result = reconstruct(source, info, initial, rendering, cancel,
+                                     auto=True, focus=True, detect_mirror=test_mirror)
                 if stamp != file_stamp(source.path):
                     raise ValueError('读取期间源文件发生变化，请重新打开。')
-                return info, result, demo, preserve
+                review = AxisReview(detection, manual, prior.mirror if keep_mirror else result.mirror)
+                return info, result, demo, preserve, review, keep_mirror
         self.run_job('正在打开数据…', work, self.loaded)
 
     def loaded(self, outcome):
         previous = self.info
-        self.info, result, self.is_demo, preserve = outcome
+        (self.info, result, self.is_demo, preserve,
+         self.axis_review, self.manual_flip) = outcome
+        old_roi = self.canvas.roi
+        transpose = False
+        if preserve:
+            old_axes, axes = previous.spec['axes'], self.info.spec['axes']
+            preserve = indices(old_axes) == indices(axes)
+            transpose = preserve and old_axes.index('Y') != axes.index('Y')
         self.syncing = True
         info = self.info
         path = Path(info.spec['path'])
@@ -769,7 +838,8 @@ class MainWindow(W.QWidget):
         self.fields['center_y'].setMaximum(ny-1)
         self.fields['radius_px'].setMaximum(math.hypot(nx, ny))
         if (previous and not self.keep_scales.isChecked()
-                and (previous.spec != info.spec or previous.stamp != info.stamp)):
+                and (previous.stamp != info.stamp or previous.spec['path'] != info.spec['path']
+                     or previous.spec.get('dataset') != info.spec.get('dataset'))):
             self.clear_scales()
         self.bf_radius.setMaximum(math.hypot(nx, ny))
         self.bf_radius.setValue(info.disk[2])
@@ -778,7 +848,10 @@ class MainWindow(W.QWidget):
         self.inverse.setChecked(False)
         self.clean.setChecked(result.filtered)
         self.syncing = False
-        self.show_result(result, reset=not preserve)
+        self.show_result(result, reset=not preserve or transpose)
+        if transpose and old_roi:
+            x, y, xx, yy = old_roi
+            self.canvas.set_roi((y, x, yy, xx))
         self._enable()
 
     def _file_labels(self):
@@ -934,6 +1007,7 @@ class MainWindow(W.QWidget):
             return
         p = self.parameters()
         self.display_calibration(p.shear)
+        self.axis_status()
         self.disk.mask = (p.center_x, p.center_y, p.radius_px)
         self.disk.update()
         if self.result is not None:
@@ -1131,7 +1205,9 @@ class MainWindow(W.QWidget):
             '完整保留衍射图和数据类型。\n\n'
             '6. 小会聚角、衍射盘分离时选 4D-NBED。自动识别仅依据盘形，必要时手动切换。'
             '该模式验证视差、拟合半径、扫描分区和双环方向。未通过时自动显示虚拟 ADF，'
-            '也可从实空间菜单切换预览。离焦未定时输入框的 0 表示未补偿。')
+            '也可从实空间菜单切换预览。离焦未定时输入框的 0 表示未补偿。\n\n'
+            '7. 打开文件时自动识别两组轴并比较镜像。证据不足时沿用原始顺序、关闭镜像。'
+            '点“检测详情”核对。可手动修改轴序或镜像后重新拟合。“自动检测轴序”恢复自动设置。')
         box.addButton(self.t('关闭'), W.QMessageBox.AcceptRole)
         box.exec_()
 
@@ -1146,7 +1222,7 @@ def make_app():
     W.QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = W.QApplication([sys.argv[0]])
     app.setApplicationName('iCOM Crop')
-    app.setApplicationVersion('1.2.0')
+    app.setApplicationVersion('1.3.0')
     app.setStyle('Fusion')
     palette = app.style().standardPalette()
     palette.setColor(QPalette.Highlight, QColor('#007f72'))
@@ -1196,6 +1272,14 @@ def smoke_test(app):
         gui.language.setCurrentIndex(gui.language.findData('en'))
         if gui.result.fit is not fit or gui.lang != 'en' or gui.job:
             raise RuntimeError('Language change should retain the fitted result')
+        if (not gui.axis_review.detection.confident or gui.result.p.flip_y
+                or gui.axis_review.mirror.choice is not False):
+            raise RuntimeError('Axis or mirror detection failed on the lattice example')
+        review = AxisDialog(gui)
+        review.show()
+        app.processEvents()
+        review.grab()
+        review.close()
         gui.defocus.setValue(-3.125)
         gui.apply()
         wait()

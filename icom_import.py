@@ -84,6 +84,7 @@ class _RawDialog(W.QDialog):
         layout.addLayout(form)
 
         self.axes = W.QComboBox()
+        self.manual_axes = False
         for title, code in axis_options():
             self.axes.addItem(title, code)
         form.addRow('文件轴序' if zh else 'Axis order in file', self.axes)
@@ -128,7 +129,11 @@ class _RawDialog(W.QDialog):
             box.currentIndexChanged.connect(self._check)
         for spin in [*self.dims, self.offset, self.gap]:
             spin.valueChanged.connect(self._check)
+        self.axes.activated.connect(self._selected)
         self._check()
+
+    def _selected(self):
+        self.manual_axes = True
 
     def spec(self):
         dtype = np.dtype(self.dtype.currentText()).newbyteorder(self.order.currentData())
@@ -180,7 +185,7 @@ def choose_source(parent, path):
         if ext in {'.raw', '.bin', '.dat'}:
             dialog = _RawDialog(parent, path, path.stat().st_size)
             if dialog.exec_() == W.QDialog.Accepted:
-                return dict(spec, **dialog.spec())
+                return dict(spec, **dialog.spec(), _manual_axes=dialog.manual_axes)
             return None
     except OSError as exc:
         raise ValueError(f'文件读取失败，请检查文件格式和读取权限。\n{exc}') from exc

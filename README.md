@@ -1,12 +1,12 @@
 # iCOM Crop
 
-**[Download for Mac · Apple Silicon](https://github.com/PhysXu/iCOM_crop/releases/download/v1.2.0/iCOM-Crop-macOS-arm64.zip)** &nbsp; · &nbsp; **[Download for Windows · x64](https://github.com/PhysXu/iCOM_crop/releases/download/v1.2.0/iCOM-Crop-Windows-x64.zip)**
+**[Download for Mac · Apple Silicon](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.0/iCOM-Crop-macOS-arm64.zip)** &nbsp; · &nbsp; **[Download for Windows · x64](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.0/iCOM-Crop-Windows-x64.zip)**
 
-[v1.2.0 release notes](https://github.com/PhysXu/iCOM_crop/releases/tag/v1.2.0) · [SHA-256 checksums](https://github.com/PhysXu/iCOM_crop/releases/download/v1.2.0/SHA256SUMS.txt)
+[v1.3.0 release notes](https://github.com/PhysXu/iCOM_crop/releases/tag/v1.3.0) · [SHA-256 checksums](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.0/SHA256SUMS.txt)
 
 Draw a rectangle on a real-space preview of a 4D-STEM or 4D-NBED scan and save the original diffraction patterns inside it. Use a defocus-corrected integrated center-of-mass (iCOM) image or a virtual detector image to locate the region. The desktop app runs locally. Both downloads include Python and the required libraries.
 
-**New in v1.2.0** — The app starts in English by default. Use the menu at the top right to switch between **English** and **简体中文**. The scan stays open, with the same fit results, calibration, preview, crop rectangle, zoom and pan. The app remembers your language the next time you open it.
+**New in v1.3.0** · When you open a file, iCOM Crop checks which two dimensions form the scan and whether the detector needs a mirror correction. [Review the evidence](#check-axes-and-mirror) before saving. You can override either setting or click **Auto Detect Axes** to reset both.
 
 ![Small-angle demo showing six satellite disks around the central disk, a virtual ADF preview and an 80 by 64 scan selection](docs/images/nbed.png)
 
@@ -19,7 +19,7 @@ Draw a rectangle on a real-space preview of a 4D-STEM or 4D-NBED scan and save t
 
 </details>
 
-[Install](#install) · [First crop](#first-crop) · [Open experimental data](#open-experimental-data) · [4D-NBED](#small-angle-4d-nbed) · [Calibrate and refocus](#calibrate-and-refocus) · [Export](#select-and-export) · [Troubleshooting](#troubleshooting) · [Source](#run-from-source)
+[Install](#install) · [First crop](#first-crop) · [Open experimental data](#open-experimental-data) · [Axes and mirror](#check-axes-and-mirror) · [4D-NBED](#small-angle-4d-nbed) · [Calibrate and refocus](#calibrate-and-refocus) · [Export](#select-and-export) · [Troubleshooting](#troubleshooting) · [Source](#run-from-source)
 
 ## Install
 
@@ -28,9 +28,9 @@ Draw a rectangle on a real-space preview of a 4D-STEM or 4D-NBED scan and save t
 | macOS 14 or later, Apple Silicon (arm64) | Extract the ZIP, move **iCOM Crop.app** to Applications and double-click it. This build has a local ad hoc signature and has not been notarized by Apple. |
 | Windows 10 or 11, 64-bit x86 | Right-click the ZIP, choose **Extract All**, open the extracted folder and double-click **iCOM Crop.exe**. Keep the adjacent `runtime` folder with the executable. The Windows build is unsigned. |
 
-The operating system may ask you to verify the download. Compare the archive with the [published checksums](https://github.com/PhysXu/iCOM_crop/releases/download/v1.2.0/SHA256SUMS.txt) using `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Only open a build you trust.
+The operating system may ask you to verify the download. Compare the archive with the [published checksums](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.0/SHA256SUMS.txt) using `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Only open a build you trust.
 
-This guide uses the English labels. The app's RAW import dialog, HDF5 dataset picker, fit diagnostics and **Help** follow the language menu. Native Open and Save dialogs follow your operating system's language.
+The app starts in English. The menu at the top right switches between **English** and **简体中文** while keeping the fit, calibration, preview, crop rectangle, zoom and pan. The app remembers your choice. This guide uses the English labels. Native Open and Save dialogs follow your operating system's language.
 
 ## First crop
 
@@ -50,11 +50,36 @@ Click **Open data…**, drag a file into the window, or use `⌘O` on Mac or `Ct
 | --- | --- |
 | NumPy `.npy` | A nonempty, real-valued four-dimensional array. |
 | HDF5 `.h5`, `.hdf5`, `.hspy`, `.emd`, MATLAB v7.3 | Select the dataset containing the 4D diffraction intensities if the file contains several candidates. A HyperSpy dataset often has a path such as `/Experiments/<name>/data`. |
-| Binary `.raw`, `.bin`, `.dat` | Set **Axis order in file**, **Dimensions**, **Data type** and byte order. Enter the **File header (bytes)** and any per-frame padding in **Frame trailer (bytes)**. Padded frames require the two scan axes first. |
-
-The **Axes** selector describes the dimensions **as stored**. The default is `Y, X, qy, qx`, with scan rows and columns first, then detector rows and columns. For an array of shape `(128, 128, 256, 256)` with a known `256 × 256` scan and `128 × 128` diffraction patterns, select `qy, qx, Y, X` if both planes are stored row first. Changing the axis order reloads the array and clears the selection.
+| Binary `.raw`, `.bin`, `.dat` | Enter **Dimensions** in file order, **Data type**, byte order, **File header (bytes)** and any **Frame trailer (bytes)**. Selecting **Axis order in file** manually overrides automatic grouping. Padded frames require the two scan axes first. |
 
 The reconstruction uses the four-dimensional intensities alone. The app does not look for sidecar JSON files, an external HAADF image, a defocus value in a filename or instrument calibration in HDF5 attributes. Enter experimental scales manually, including for calibrated HyperSpy files.
+
+## Check axes and mirror
+
+Start with the **Axes** bar below the toolbar. Compare the scan dimensions and diffraction pattern size with your acquisition settings. In **Mean pattern**, look for the expected bright-field disk. A square array can look plausible even when two axes are swapped.
+
+| Status | What to check |
+| --- | --- |
+| **Planes detected** | The app found a likely pair of scan dimensions. Within each pair it assigns labels in file order, first `Y` then `X` for the scan and first `qy` then `qx` for the detector. A single scan cannot establish the absolute axis names. |
+| **Check axes** | The evidence was inconclusive. The app keeps the four stored dimensions in order as `Y, X, qy, qx` and skips automatic mirror detection. Check the file layout before saving. |
+| **Manual axes** | The app uses the order you selected. Changing **Axes** reloads the data and checks the mirror setting again for that order. |
+
+**Axes** labels the dimensions **as stored**. For example, suppose the stored shape is `(128, 128, 256, 256)` and the scan is `256 × 256`. If both planes are stored row first, choose `qy, qx, Y, X`. The detector occupies dimensions 0 and 1, and the scan occupies 2 and 3.
+
+**Mirror qy** under **Scan rotation** reflects the detector Y component before rotation. If the status reads **Mirror off / Uncertain**, the app has left the mirror off and the relative handedness is unresolved. If you know the detector geometry, set the checkbox and click **Fit defocus and angle**. A manual mirror setting survives a change of analysis mode. **Auto Detect Axes** reruns both checks and replaces manual axis and mirror settings.
+
+### Read the detection details
+
+Click **Detection details** to inspect the initial estimates. The dialog is read-only. Use the main window to make changes.
+
+![Axis detection dialog comparing six scan and detector assignments and both mirror settings](docs/images/axis-detection.png)
+
+- **Scan axes** and **Detector axes** use zero-based indices into the stored shape. The highlighted row shows the current grouping. The app forms sampled intensity projections for all six ways of choosing two scan dimensions. Each row covers four possible orders within the two pairs.
+- **Sampled CV** is the standard deviation of total frame intensity divided by its mean. A low value suggests a consistent dose across the scan. The app also looks for a circular BF edge in the complementary projection. A dash under **BF radius (px)** means no radius was available for that candidate. A low CV alone cannot establish the scan dimensions.
+- A **fast scan axis** hint comes from differences between neighboring scan points across several patches. Sample texture can mimic a scan direction. The hint never changes the axis order.
+- The **Mirror qy** table compares **Off** and **On**. Lower **Curl fraction** and more **Region votes** favor a setting whose COM field fits a gradient across the scan. Higher **Parallax score** means the shifts between neighboring BF views better match that setting. Weak shifts or structure along only one direction can make even a high score unreliable. Weak or conflicting evidence leaves the estimate **Uncertain**.
+
+**What happens to a selection?** Swapping `X` and `Y` within the same scan pair transposes the rectangle, including its origin and size, so it still covers the same scan points. Choosing a different pair of scan dimensions clears it. Swapping only `qx` and `qy` keeps the rectangle and transposes every exported diffraction pattern. **Mirror qy** affects reconstruction only.
 
 ## Small-angle 4D-NBED
 
@@ -130,7 +155,9 @@ The top-left scan point is `(0, 0)`. X increases to the right and Y increases do
 | Select all or clear | In **Crop**, use **Select all** or **Clear**. Esc also clears the selection. |
 | Save | **Save 4D data as…**, `⌘S` or `Ctrl+S`. Choose a destination and format. |
 
-The exporter reads the selected region from the source. **Every scan point keeps its complete diffraction pattern, original values and dtype.** All outputs use `[Y, X, qy, qx]` order. A source with different storage order is transposed to these axes. Leave a margin around the feature if a later reconstruction needs neighboring illumination positions.
+The exporter reads the selected scan points directly from the source. **Each point keeps its full diffraction pattern, original numerical values and dtype.** Defocus correction, rotation, **Mirror qy** and preview filters never change the saved intensities. Leave a margin around the feature if a later reconstruction needs neighboring illumination positions.
+
+Both formats use `[Y, X, qy, qx]` order. **Axes** determines how the stored dimensions map to that order. For example, selecting `Y, X, qx, qy` tells the exporter to transpose each detector frame. For square frames, the shape stays the same after transposition, so check the detector labels before saving.
 
 - **NumPy** (`.npy`) contains the cropped 4D array only.
 - **HDF5** (`.h5` or `.hdf5`) stores the array at `/data`. The `roi_xyxy` attribute contains the upper-left and exclusive lower-right bounds. The `metadata_json` attribute records the applied preview parameters, mode, calibration and fit information. When the fit is inconclusive, `focus_status` is `undetermined` and `defocus_nm` is `null`. Reopening the file runs a new analysis.
@@ -162,11 +189,12 @@ print(crop.shape, crop.dtype)
 
 | Symptom | What to try |
 | --- | --- |
+| The scan size or detector size looks wrong | Open **Detection details** and compare the stored shape with your acquisition settings. Set **Axes** manually if you know the layout. **Auto Detect Axes** discards both manual overrides. |
 | Auto selected 4D-STEM for separated disks | Select **4D-NBED** explicitly. Faint, clipped or distorted disks can defeat automatic recognition. |
 | The disk is off-center or missing | Check the axis order. Set the center and BF radius manually, adjust the COM radius and refit. The radial detector needs a visible edge and a radius of at least two detector pixels. |
 | Only shear appears | Check that the semi-angle, scan step and BF radius are positive. Voltage alone cannot establish the length scale. |
 | The curve button is disabled | No automatic fit is active. Check the amber notice or hover over the fit note. Manual changes can also clear the automatic fit. |
-| The direction looks reversed | Under **Scan rotation**, click **Switch 180°** to compare the two branches. If the detector and scan have different handedness, enable **Mirror qy** and refit. A mirror and a 180° rotation are different operations. |
+| The direction looks reversed | Check the axis labels and mirror estimate first. If the detector and scan have different handedness, enable **Mirror qy** and refit. Use **Switch 180°** to compare the two possible directions for a given handedness. |
 | The save button is disabled | Wait for processing to finish and draw a rectangle or select all. The full dimensions shown in the empty controls do not imply an active selection. |
 
 ## Run from source
@@ -185,12 +213,18 @@ python -B -m unittest discover -s tests -v
 python -B icom_crop.py --smoke-test
 ```
 
-The offscreen smoke test loads both synthetic examples, checks the lattice fit and calibration, changes defocus, exports a crop and checks that the separated-disk example selects virtual ADF.
+The offscreen smoke test checks axis and mirror detection, the diagnostic dialog, the lattice fit and calibration, and selection retention across language and defocus changes. It compares a saved crop with the source and checks that the separated-disk example selects virtual ADF.
 
 ## Method and limits
 
 <details>
-<summary>Rotation, defocus conversion and 4D-NBED acceptance criteria</summary>
+<summary>Axis detection, mirror selection, rotation, defocus conversion and 4D-NBED acceptance criteria</summary>
+
+### Axis detection and relative handedness
+
+The app ranks the six scan pairs by the coefficient of variation (CV) of sampled frame totals. It checks the corresponding detector projections for a circular BF edge. When the first sampling pass leaves gaps in a proposed detector plane, the app can repeat the check with a regular detector grid. Automatic assignment requires a clear lead in CV and a unique detected BF edge on the winning candidate. A strongly varying dose, clipped disk or poorly sampled edge can leave the grouping unresolved.
+
+For a detected or manually specified grouping, the app compares the two mirror settings on the same data. The spatial test minimizes the curl of the uncorrected COM field for each setting. The full-field preference needs support from at least three of four scan regions, with no opposing vote. Independently, a parallax test compares phase slopes between neighboring BF views over possible rotations and signed shears. It requires measurable shifts and sufficient two-dimensional structure. Either test can resolve the mirror setting on its own. If both are inconclusive or they disagree, the app reports **Uncertain**.
 
 ### Rotation and sign
 
@@ -213,9 +247,9 @@ Calibration errors propagate directly to the reported length. Displayed decimal 
 
 ### Fitting and rejection
 
-The app estimates the rotation from a two-component curl and divergence calculation. It uses neighboring BF views to estimate the parallax phase slope, then scores 65 fixed shear candidates by longitudinal integrated power minus transverse leakage. A local quadratic interpolation refines the maximum. The procedure does not iteratively update an object or a probe.
+The joint fit treats scan rows and columns symmetrically. It removes offsets along both directions from the COM fields for the Fourier rotation estimate and excludes narrow bands around both frequency axes to suppress scan stripes. The rotation minimizes weighted COM curl. Neighboring BF views provide the parallax phase slope. The app then scores 65 shear candidates by longitudinal integrated power minus transverse leakage. A local quadratic interpolation refines the maximum.
 
-- **Standard mode** uses a central scan window of at most 256 × 256. It can search near zero when parallax is weak. Interpret the sign near focus with caution.
+- **Standard mode** uses a central scan window of at most 256 × 256. When parallax is weak, it can estimate rotation from spatial COM curl across the full scan and search near zero shear. Interpret the sign near focus with caution.
 - **4D-NBED** fits the central region up to 192 × 192, repeats the fit at 80% of the fitting radius and checks two or four non-overlapping scan regions. Each region needs at least 32 × 32 scan points. The routine stops at the first failed check.
 - The NBED tests check two-dimensional structure, neighbor coherence, mirror ambiguity and a distinct interior peak. They require a phase-slope agreement of at least 0.75, a curl contrast of at least 0.40 and at least 0.75 scan pixels of predicted shift at the fitting radius. The endpoint scores must fall at least 4% below the peak.
 - Repeat fits must agree to within 12° and 20% of the main shear after matching equivalent branches. Both ADF rings must support the same direction with an absolute local correlation of at least 0.25. The broad ADF image is excluded from this vote because it contains both rings.

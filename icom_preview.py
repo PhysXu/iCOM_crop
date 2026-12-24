@@ -12,6 +12,7 @@ from icom_core import (Parameters, check, compute_com, spatial_curl,
                        integrate, rotate, sample_disk)
 from icom_focus import FocusFit, fit_focus, fit_nbed
 from icom_nbed import refine_disk, virtual_masks
+from icom_orientation import MirrorReport, assess_mirror
 
 CACHE_LIMIT = 240 * 1024**2
 
@@ -118,6 +119,7 @@ class Preview:
     resolved: bool
     fit: FocusFit | None = None
     notice: str = ""
+    mirror: MirrorReport | None = None
 
 
 def file_stamp(path):
@@ -232,7 +234,7 @@ def _dropouts(flux):
 
 
 def reconstruct(source, info, p, progress, cancel, previous=None, auto=False, clean=True,
-                focus=False, strict=False, swap=False):
+                focus=False, strict=False, swap=False, detect_mirror=False):
     """Cache the unrotated COM field for fast estimates and focus comparison."""
     p.validate(info.shape)
     src, local = _choose_buffer(source, info, p)
@@ -249,6 +251,15 @@ def reconstruct(source, info, p, progress, cancel, previous=None, auto=False, cl
     gx, gy = suppress_spikes(raw) if clean else raw
     reason, resolved = '手动设置方向', False
     fit, notice = None, ''
+    mirror = None
+    start_fit = .45
+    if detect_mirror:
+        mirror = assess_mirror(src, local, info.disk[2], (gx, gy), flux,
+                               _dropouts(flux) if clean else {},
+                               lambda v: progress(.45+.10*v), cancel, info.nbed)
+        p = replace(p, flip_y=bool(mirror.choice))
+        local = replace(local, flip_y=p.flip_y)
+        start_fit = .55
     if focus:
         try:
             fitter = fit_nbed if info.nbed else fit_focus
@@ -256,7 +267,7 @@ def reconstruct(source, info, p, progress, cancel, previous=None, auto=False, cl
                 raise ValueError('未识别明场盘，请指定中心和盘半径后重新拟合。')
             candidate = fitter(src, local, info.disk[2], (gx, gy), flux, info.direction_refs,
                                _dropouts(flux) if clean else {},
-                               lambda v: progress(.45+.25*v), cancel)
+                               lambda v: progress(start_fit+(.70-start_fit)*v), cancel)
             if info.nbed and not candidate.resolved:
                 raise ValueError('两个 ADF 环未能一致确定方向，离焦符号未定。')
             fit = candidate
@@ -292,4 +303,4 @@ def reconstruct(source, info, p, progress, cancel, previous=None, auto=False, cl
         corrected = integrate(*(suppress_spikes(pair) if clean else pair), p)
     check(cancel)
     progress(1.)
-    return Preview(p, raw, flux, clean, corrected, plain, reason, resolved, fit, notice)
+    return Preview(p, raw, flux, clean, corrected, plain, reason, resolved, fit, notice, mirror)

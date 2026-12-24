@@ -125,14 +125,24 @@ class Source:
     def __exit__(self, *args):
         self.close()
 
-    def read(self, y0, y1, x0, x1):
-        """读取半开区间，保留全部衍射像素、数据类型和原值。"""
+    @property
+    def stored(self):
+        """只读的原始轴序数组，供轴序检测分块取样。仅在数据源打开时有效。"""
         if self._data is None:
             raise RuntimeError("数据源未打开。")
+        return self._data
+
+    @property
+    def padded_raw(self):
+        return self._raw[0] is not None and bool(self._raw[3])
+
+    def read(self, y0, y1, x0, x1):
+        """读取半开区间，保留全部衍射像素、数据类型和原值。"""
+        data = self.stored
         x0, y0, x1, y1 = _bounds((x0, y0, x1, y1), self.shape)
         slices = {"Y": slice(y0, y1), "X": slice(x0, x1)}
         index = tuple(slices.get(a, slice(None)) for a in self.axes)
-        return self._data[index].transpose(self._perm)
+        return data[index].transpose(self._perm)
 
 
 def _check_cancel(cancel):

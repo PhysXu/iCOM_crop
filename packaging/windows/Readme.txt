@@ -1,4 +1,4 @@
-﻿iCOM Crop 1.2.0  ·  Windows x64
+﻿iCOM Crop 1.3.0  ·  Windows x64
 
 Right-click the ZIP and choose Extract All. Open the extracted folder and
 double-click iCOM Crop.exe. Keep the runtime folder next to the executable.

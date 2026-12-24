@@ -49,27 +49,38 @@ def _window(n):
 
 def _pairs(mask):
     """Horizontal and vertical detector neighbours on a common, bounded subset."""
-    h, w = mask.shape
-    indices = np.arange(h*w).reshape(h, w)
+    w = mask.shape[1]
     pairs = []
+    subsample = mask.sum() > 900
     for dim in (1, 0):
-        a = np.moveaxis(indices, dim, -1)
         b = np.moveaxis(mask, dim, -1)
         good = b[..., :-1] & b[..., 1:]
-        left, right = a[..., :-1][good], a[..., 1:][good]
-        if len(left) < 12:
+        u, v = np.nonzero(good)
+        if len(u) < 12:
             raise ValueError('明场盘内相邻探测像素不足，请检查中心、盘半径和积分区。')
-        if mask.sum() > 900:
-            # Select distributed adjacent pairs, never changing the known angular pitch.
-            keep = np.linspace(0, len(left)-1, min(240, len(left)), dtype=int)
-            left, right = left[keep], right[keep]
-        pairs.append((left, right))
+        if subsample:
+            # Treat the pair direction as the last axis. Sample whole reflection
+            # orbits so that transposing or reversing detector axes selects the
+            # same physical neighbours, even with an off-center mask.
+            keys = np.minimum(u, good.shape[0]-1-u) * ((good.shape[1]+1)//2)
+            keys += np.minimum(v, good.shape[1]-1-v)
+            counts = np.bincount(keys)
+            order = np.flatnonzero(counts)
+            np.random.default_rng(0).shuffle(order)
+            order = order[:240]
+            selected = np.zeros(len(counts), dtype=bool)
+            selected[order] = np.cumsum(counts[order]) <= 240
+            keep = selected[keys]
+            u, v = u[keep], v[keep]
+        left = u*w+v if dim == 1 else v*w+u
+        pairs.append((left, left+(1 if dim == 1 else w)))
     views = np.unique(np.concatenate([v for pair in pairs for v in pair]))
     return np.unravel_index(views, mask.shape), [
         (np.searchsorted(views, a), np.searchsorted(views, b)) for a, b in pairs]
 
 
-def _spectra(source, p, radius, flux, replacements, report, cancel, *, with_pairs=False):
+def _spectra(source, p, radius, flux, replacements, report, cancel, *,
+             with_pairs=False, limit=256):
     h, w, ny, nx = source.shape
     if min(h, w) < 32:
         raise ValueError('联合拟合需要至少 32 × 32 个扫描点。')
@@ -78,7 +89,7 @@ def _spectra(source, p, radius, flux, replacements, report, cancel, *, with_pair
     y, x = np.indices((ny, nx))
     mask = np.hypot(x-p.center_x, y-p.center_y) <= radius
     (qy, qx), pairs = _pairs(mask)
-    bh, bw = min(h, 256), min(w, 256)
+    bh, bw = min(h, limit), min(w, limit)
     y0, x0 = (h-bh)//2, (w-bw)//2
     buf = np.empty((bh, bw, len(qx)), np.float32)
     frames = max(1, (24*1024**2)//(ny*nx*max(4, source.dtype.itemsize)))
@@ -101,16 +112,18 @@ def _spectra(source, p, radius, flux, replacements, report, cancel, *, with_pair
     win = np.asarray(_window(bh)[:, None]*_window(bw), dtype=np.float32)
     fy, fx = np.broadcast_arrays(fft.fftfreq(bh)[:, None], fft.rfftfreq(bw))
     radial = np.hypot(fx, fy)
-    # Exclude the scan-row stripe near kx=0 and high spatial frequencies
-    # that are particularly sensitive to neighbouring-view phase wrapping.
-    sel = (radial >= .02) & (radial <= .20) & (np.abs(fx) > 2/bw)
+    # Reject stripes along BOTH scan axes. Cap the excluded band at half
+    # the low-frequency cutoff to retain oblique peaks in short windows.
+    sel = ((radial >= .02) & (radial <= .20) &
+           (np.abs(fx) > min(2/bw, .01)) & (np.abs(fy) > min(2/bh, .01)))
     if sel.sum() < 20:
         raise ValueError('可用扫描频率太少。')
     freq = np.empty((len(qx), int(sel.sum())), np.complex64)
     for i in range(0, len(qx), 24):
         check(cancel)
         view = np.ascontiguousarray(buf[..., i:i+24].transpose(2, 0, 1))
-        mean = view.mean(axis=(1, 2), keepdims=True)
+        # Avoid a coherent residual in spatially constant, low-count views.
+        mean = view.mean(axis=(1, 2), keepdims=True, dtype=np.float64)
         view -= mean
         np.divide(view, mean, where=mean > 0, out=view)
         freq[i:i+24] = fft.rfft2(view*win)[:, sel]
@@ -129,13 +142,18 @@ def _spectra(source, p, radius, flux, replacements, report, cancel, *, with_pair
     return result + (pairs,) if with_pairs else result
 
 
+def _remove_stripes(a):
+    """Project away row and column offsets without favoring one scan axis."""
+    return a-a.mean(axis=1, keepdims=True)-a.mean(axis=0, keepdims=True)+a.mean()
+
+
 def _curl_angle(pair, p, k, strength, keep, window, sel, region):
     """Minimize the weighted squared Fourier curl of the measured COM."""
     x, y, w, h = region
     spectra = []
     for field in pair:
         v = field[y:y+h, x:x+w]
-        v = v-v.mean(axis=1, keepdims=True)
+        v = _remove_stripes(v)
         spectra.append(fft.rfft2(v*window)[sel][keep])
     mx, my = spectra
     if p.flip_y:
@@ -169,6 +187,50 @@ def _slope(crosses, k, strength, theta, flip):
     return float(slope), float(agreement), float(phase)
 
 
+def _angular_support(k, strength, keep):
+    ks = k[:, keep]
+    eig = np.linalg.eigvalsh((ks*strength[keep]**1.5) @ ks.T)
+    return float(max(0., eig[0])/eig[1]) if eig[1] > 0 else 0.
+
+
+def parallax_scores(source, p, disk_radius, flux, replacements, report, cancel,
+                    nbed=False):
+    """Score both handedness hypotheses without choosing a rotation or sign.
+
+    Returns (normal, mirrored, RMS phase in radians, angular support). Each
+    agreement is maximized over rotation and signed shear. The support is
+    the eigenvalue ratio of the weighted scan-frequency second moment.
+    A large agreement alone is inconclusive for weak or uniaxial parallax.
+    """
+    check(cancel)
+    p.validate(source.shape)
+    radius = min(disk_radius or p.radius_px, p.radius_px or disk_radius)
+    if not math.isfinite(radius) or radius <= 0:
+        raise ValueError('请先指定明场盘半径。')
+    spectra = _spectra(source, p, radius, flux, replacements or {},
+                       lambda value: report(1.9*value), cancel, limit=192 if nbed else 256)
+    crosses, k = spectra[1:3]
+    del spectra
+    check(cancel)
+    strength = np.abs(crosses).sum(axis=0)
+    if not np.isfinite(strength).all() or strength.max() <= 0:
+        raise ValueError('衍射数据中没有可用于拟合的结构信号。')
+    strength /= strength.max()
+    keep = np.argsort(-strength)[:128]
+    support = _angular_support(k, strength, keep)
+    scores = []
+    for flip in (False, True):
+        # The slope numerator is A cos θ + B sin θ. The normalized squared
+        # maximum is the sum of the two orthogonal projection scores.
+        _, a, phase = _slope(crosses, k, strength, 0., flip)
+        _, b, _ = _slope(crosses, k, strength, 90., flip)
+        scores.append(min(1., a+b))
+    if phase <= 0. or not math.isfinite(phase):
+        raise ValueError('无法检测到稳定的邻像素视差。')
+    report(1.)
+    return scores[0], scores[1], phase, support
+
+
 def _corr(im, reference, blur):
     """Compare specimen support at a scale relevant to a defocused probe."""
     margin = min(5, min(im.shape)//8)
@@ -178,7 +240,7 @@ def _corr(im, reference, blur):
             return None
         d = gaussian_filter(a, blur)-gaussian_filter(a, blur*6)
         d = d[margin:-margin, margin:-margin]
-        d -= d.mean(axis=1, keepdims=True)
+        d = _remove_stripes(d)
         rms = d.std()
         if rms > np.finfo(float).eps*np.abs(a).max():
             return d/rms
@@ -296,9 +358,7 @@ class _ScanWindow:
 def _nbed_support(freq, pairs, crosses, k, strength, keep):
     """Check that two independent spatial directions support coherent shifts."""
     weights = strength[keep]**1.5
-    ks = k[:, keep]
-    eig = np.linalg.eigvalsh((ks*weights) @ ks.T)
-    if eig[1] <= 0 or eig[0] < .08*eig[1]:
+    if _angular_support(k, strength, keep) < .08:
         raise ValueError('有效结构近似单向，无法同时区分旋转与镜像。')
     # Bound the cross power by the corresponding neighbour auto powers.
     # Use the exact pairs, including on large, subsampled detectors.
@@ -384,7 +444,7 @@ def fit_nbed(source, p, disk_radius, raw, flux, refs=(), replacements=None,
     regions = [('主拟合', full, radius), ('缩小积分半径', full, .80*radius)]
     # Use disjoint halves for small scans and four quadrants for larger ones.
     nx = 2 if bw >= 96 or (bw >= bh and bw >= 64) else 1
-    ny = 2 if bh >= 96 or (bh > bw and bh >= 64) else 1
+    ny = 2 if bh >= 96 or (bh >= bw and bh >= 64) else 1
     for j in range(ny):
         for i in range(nx):
             region = (x+i*bw//nx, y+j*bh//ny, bw//nx, bh//ny)
