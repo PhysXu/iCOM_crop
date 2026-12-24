@@ -11,14 +11,14 @@ import numpy as np
 from scipy import fft
 from scipy.ndimage import gaussian_filter
 
-from icom_core import check, integrate, rotate
+from icom_core import check, integrate, rotate, spatial_curl
 
 
 @dataclass(frozen=True)
 class FocusFit:
     angle: float
-    defocus: float
-    slope_nm: float
+    shear: float
+    initial_shear: float
     agreement: float
     curl_contrast: float
     grid: tuple
@@ -28,11 +28,12 @@ class FocusFit:
     n_frequencies: int
     n_views: int
     scan_region: tuple
+    near_focus: bool
 
     def opposite(self):
-        """The simultaneous (θ+π, −Δf) branch preserves every image shift."""
-        return replace(self, angle=opposite_angle(self.angle), defocus=-self.defocus,
-                       slope_nm=-self.slope_nm, grid=tuple(-d for d in self.grid[::-1]),
+        """The simultaneous (θ+π, −b) branch preserves every image shift."""
+        return replace(self, angle=opposite_angle(self.angle), shear=-self.shear,
+                       initial_shear=-self.initial_shear, grid=tuple(-d for d in self.grid[::-1]),
                        scores=self.scores[::-1], resolved=False, direction='已手动选择另一支')
 
 
@@ -122,7 +123,7 @@ def _spectra(source, p, radius, flux, replacements, report, cancel):
             check(cancel)
             total += (freq[a[i:i+32]].conj()*freq[b[i:i+32]]).sum(axis=0)
         crosses.append(total)
-    k = np.stack((fx[sel]/p.scan_x_A, fy[sel]/p.scan_y_A))
+    k = np.stack((fx[sel], fy[sel]/p.aspect))
     coords = (qx-p.center_x, qy-p.center_y)
     return freq, np.array(crosses), k, coords, win, sel, (x0, y0, bw, bh)
 
@@ -147,28 +148,24 @@ def _curl_angle(pair, p, k, strength, keep, window, sel, region):
     if vals[1] <= 0 or 1-vals[0]/vals[1] < .12:
         raise ValueError('COM 旋度对角度不敏感，无法可靠拟合。请检查积分范围及镜像。')
     theta = np.degrees(np.arctan2(vec[1, 0], vec[0, 0]))
-    theta += 180*round((p.rotation_deg-theta)/180)
-    return float((theta+180) % 360-180), float(1-vals[0]/vals[1])
+    return float((theta+90) % 180-90), float(1-vals[0]/vals[1])
 
 
-def _slope(crosses, k, scale, strength, theta, flip):
-    # For adjacent views, arg(C) = -2π Δf (0.01 a) R(θ)^T k,
-    # with k in cycles/Å, a in mrad per detector pixel and Δf in nm.
-    dx, dy = -np.angle(crosses)/(2*np.pi*scale)
+def _slope(crosses, k, strength, theta, flip):
+    # arg(C) = -2π b R(θ)^T k, k in cycles per scan pixel.
+    dx, dy = -np.angle(crosses)/(2*np.pi)
     rx, ry = rotate(dx, dy, theta, flip)
     weights = strength**1.5
     sxx = np.sum(weights*(k[0]**2+k[1]**2))
     syy = np.sum(weights*(rx**2+ry**2))
-    if sxx <= 0 or syy <= 0:
+    if sxx <= 0:
         raise ValueError('无法检测到稳定的邻像素视差。')
+    if syy == 0:
+        return 0., 0., 0.
     slope = np.sum(weights*(rx*k[0]+ry*k[1]))/sxx
     agreement = slope*slope*sxx/syy
-    # Reject weak fits and fits at risk of phase wrapping. Never replace the
-    # user's parameters with the endpoint of an unidentifiable fit.
-    phase = math.sqrt(syy/weights.sum())*2*np.pi*scale
-    if agreement < .58 or phase < .095 or phase > 2.8:
-        raise ValueError(f'视差信号弱、相位可能缠绕或不符合单一离焦模型（拟合度 {agreement:.2f}）。请核对标定或手动输入。')
-    return float(slope), float(agreement)
+    phase = math.sqrt(syy/weights.sum())*2*np.pi
+    return float(slope), float(agreement), float(phase)
 
 
 def _corr(im, reference, blur):
@@ -191,7 +188,7 @@ def _corr(im, reference, blur):
 
 def _direction(pair, p, theta, df, radius, references):
     im = integrate(*rotate(*pair, theta, p.flip_y), p)
-    extent = abs(df)*.01*p.angle_mrad_per_px*radius/min(p.scan_x_A, p.scan_y_A)
+    extent = abs(df)*radius/min(1., p.aspect)
     blur = max(.5, min(extent/4, min(im.shape)/32))
     scores = [(name, _corr(im, ref, blur)) for name, ref in references]
     valid = [(name, score) for name, score in scores if abs(score) >= .25]
@@ -200,19 +197,24 @@ def _direction(pair, p, theta, df, radius, references):
             theta, df = opposite_angle(theta), -df
         text = '  ·  '.join(f'{name}  r={abs(value):.2f}' for name, value in valid)
         return theta, df, text, True
-    return theta, df, '参考不足或冲突，θ 与 Δf 符号待核对', False
+    return theta, df, '虚拟 ADF 证据不足，方向与离焦符号未定', False
 
 
-def _profile(freq, coords, k, theta, initial, p, progress, cancel):
+def _profile(freq, coords, k, theta, initial, p, progress, cancel, near=False):
     """Analytically de-shear each Fourier component at a fixed set of focus planes."""
     qx, qy = rotate(*coords, theta, p.flip_y)
     kx, ky = k
     parallel = qx[:, None]*kx + qy[:, None]*ky
     transverse = qy[:, None]*kx - qx[:, None]*ky
     spatial2 = kx*kx+ky*ky
-    phase = 2j*np.pi*.01*p.angle_mrad_per_px*parallel
+    phase = 2j*np.pi*parallel
     # A local interval around the measured phase slope avoids fitting other CTF lobes.
     half_width = max(abs(initial)*.22, .65/max(np.max(np.abs(phase)), 1.e-12))
+    if near:
+        # At focus the initial phase slope loses its sign in the noise.
+        # Limit the direct profile to the central lobe (± half a cycle).
+        initial = 0.
+        half_width = np.pi / max(np.max(np.abs(phase)), 1.e-12)
     grid = np.linspace(initial-half_width, initial+half_width, 65)
     scores = []
     for j, df in enumerate(grid):
@@ -227,7 +229,13 @@ def _profile(freq, coords, k, theta, initial, p, progress, cancel):
     top = int(scores.argmax())
     if (top == 0 or top == len(scores)-1 or scores[top] <= 0 or
             np.ptp(scores) < .015*abs(scores[top])):
-        raise ValueError('重构曲线无明确内部峰值，结果未应用。请检查明场盘、角标定和扫描步长。')
+        raise ValueError('重构曲线无明确内部峰值，结果未应用。请检查明场盘和扫描轴序。')
+    if near and (abs(grid[top]) > .7*half_width or
+                 min(scores[top]-scores[0], scores[top]-scores[-1]) < .08*scores[top]):
+        raise ValueError('视差过弱，近焦曲线也没有稳定的中心峰，请核对积分区域。')
+    maxima = (scores[1:-1] >= scores[:-2]) & (scores[1:-1] >= scores[2:])
+    if np.count_nonzero(maxima & (scores[1:-1] >= .985*scores[top])) > 1:
+        raise ValueError('重构曲线存在相近的多个峰，无法可靠确定离焦补偿。')
     a, b, c = scores[top-1:top+2]
     shift = .5*(a-c)/(a-2*b+c)
     focus = grid[top]+shift*(grid[1]-grid[0])
@@ -238,8 +246,6 @@ def fit_focus(source, p, disk_radius, raw, flux, refs=(), replacements=None,
               report=lambda v: None, cancel=None):
     """Joint, non-iterative Defocus / COM curl fit, independent of any Δf input."""
     p.validate(source.shape)
-    if not (p.angle_mrad_per_px and p.scan_x_A and p.scan_y_A):
-        raise ValueError('拟合离焦量需要扫描步长与角标定。')
     radius = min(disk_radius or p.radius_px, p.radius_px or disk_radius)
     data = _spectra(source, p, radius, flux, replacements or {}, report, cancel)
     f, crosses, k, coords, window, sel, region = data
@@ -249,10 +255,21 @@ def fit_focus(source, p, disk_radius, raw, flux, refs=(), replacements=None,
     strength /= strength.max()
     keep = np.argsort(-strength)[:128]
     theta, contrast = _curl_angle(raw, p, k, strength, keep, window, sel, region)
-    estimate, agreement = _slope(crosses, k, .01*p.angle_mrad_per_px, strength, theta, p.flip_y)
-    theta, estimate, reason, resolved = _direction(raw, p, theta, estimate, radius, refs)
+    estimate, agreement, phase = _slope(crosses, k, strength, theta, p.flip_y)
+    near = agreement < .58 or phase < .095
+    if phase > 2.8 or (near and phase > .38):
+        raise ValueError('相邻视图相位可能缠绕或不符合单一离焦模型。')
+    if near:
+        # With little parallax use the full spatial COM, so that a small
+        # number of strong diffraction peaks does not dominate the angle.
+        theta, contrast = spatial_curl(*raw, p)
+        if contrast < .35:
+            raise ValueError('视差弱且 COM 方向性不足，未应用离焦补偿。')
+        estimate, agreement, _ = _slope(crosses, k, strength, theta, p.flip_y)
+    theta, estimate, reason, resolved = _direction(
+        raw, p, theta, estimate, radius, refs)
     report(.58)
     df, grid, scores = _profile(f[:, keep], coords, k[:, keep], theta, estimate,
-                                p, report, cancel)
+                                p, report, cancel, near)
     return FocusFit(theta, df, estimate, agreement, contrast, grid, scores,
-                    reason, resolved, len(keep), len(coords[0]), region)
+                    reason, resolved, len(keep), len(coords[0]), region, near)

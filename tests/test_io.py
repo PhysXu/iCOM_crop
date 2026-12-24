@@ -1,11 +1,14 @@
 """运行方式（在项目目录） python -m unittest discover -s tests"""
+import builtins
+import io as streams
 import itertools
 import json
 import os
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import h5py
 import numpy as np
@@ -56,9 +59,7 @@ class DataIOTest(unittest.TestCase):
                 self.assertEqual(sorted(set(steps)), steps)
                 with io.Source(dst) as src:
                     self.assertSame(src.read(0, 3, 0, 5), self.crop)
-                    if ext == ".h5":
-                        self.assertEqual(src.calibration, {k: v for k, v in meta.items()
-                                                          if k != "defocus_nm"})
+                    self.assertFalse(hasattr(src, "calibration"))
                 if ext == ".h5":
                     with h5py.File(dst, "r") as h5:
                         attrs = h5["data"].attrs
@@ -66,7 +67,7 @@ class DataIOTest(unittest.TestCase):
                         self.assertEqual(tuple(attrs["roi_xyxy"]), self.roi)
                         self.assertEqual(json.loads(attrs["metadata_json"]), meta)
 
-    def test_hdf5_selection_and_calibration(self):
+    def test_hdf5_selection_ignores_attributes(self):
         p = self.path.with_suffix(".hspy")
         with h5py.File(p, "w") as h5:
             h5.create_dataset("empty", shape=(0, 7, 2, 3), dtype="f4")
@@ -74,61 +75,82 @@ class DataIOTest(unittest.TestCase):
             h5.create_dataset("complex", shape=self.a.shape, dtype=np.complex64)
             h5.create_dataset("reconstruction", data=self.a[:, :, 0, 0])
             h5.create_dataset("other", data=self.a)
-            h5.create_dataset("exp/data", data=self.a.transpose(1, 0, 2, 3))
+            data = h5.create_dataset("exp/data", data=self.a.transpose(1, 0, 2, 3))
+            data.attrs.update(scan_x_A=7.5, scan_y_A=15, angle_mrad_per_px=100)
             for i, (unit, scale) in enumerate([("nm", .12), ("pm", 50),
                                                 ("mrad", .3), ("rad", .0003)]):
                 h5.create_group(f"exp/axis-{i}").attrs.update(units=unit, scale=scale)
-        self.assertEqual([k for k, _, _ in io.list_datasets(p)], ["/exp/data", "/other"])
-        with self.assertRaises(ValueError), io.Source(p):
-            pass
-        with io.Source(p, dataset="/exp/data", axes="XYyx") as src:
-            self.assertEqual(src.calibration, {"scan_x_A": 1.2, "scan_y_A": .5,
-                                               "angle_mrad_per_px": .3})
-            self.assertSame(src.read(1, 4, 2, 7), self.crop)
-            io.save_crop(src, self.folder / "result.npy", self.roi)
+        with ExitStack() as guards:
+            for cls in (h5py.Group, h5py.Dataset):
+                guards.enter_context(patch.object(
+                    cls, "attrs", new_callable=PropertyMock,
+                    side_effect=AssertionError("读取了输入文件的 HDF5 属性")))
+            self.assertEqual([k for k, _, _ in io.list_datasets(p)], ["/exp/data", "/other"])
+            with self.assertRaises(ValueError), io.Source(p):
+                pass
+            with io.Source(p, dataset="/exp/data", axes="XYyx") as src:
+                self.assertFalse(hasattr(src, "calibration"))
+                self.assertSame(src.read(1, 4, 2, 7), self.crop)
+                io.save_crop(src, self.folder / "result.npy", self.roi)
         self.assertSame(np.load(self.folder / "result.npy"), self.crop)
 
-    def test_nion_calibration_and_reference(self):
+    def test_no_neighbouring_file_probes(self):
         p = self.folder / "Spectrum-Image-EELS-Image-test-scan.npy"
         ref = self.folder / "Spectrum-Image-HAADF-test-scan.npy"
-        info = {
-            "spatial_calibrations": [{"units": "nm", "scale": 0.03125},
-                                     {"units": "pm", "scale": 50}, {}, {}],
-            "metadata": {
-                "scan": {"scan_id": "scan1", "rotation_deg": 92},
-                "hardware_source": {"ImageRonchigram": {"C10": -1e-9, "probe_ha": .032}}
-            },
-        }
         np.save(p, self.a)
-        p.with_suffix(".json").write_text(json.dumps(info))
-        ref_meta = ref.with_suffix(".json")
-        ref_meta.write_text(json.dumps(info))
         np.save(ref, np.ones(self.a.shape[:2]))
-        with io.Source(p, axes="XYyx") as src:
-            self.assertEqual(src.calibration, {"scan_x_A": .3125, "scan_y_A": .5,
-                                                "defocus_nm": 1, "semiangle_mrad": 32})
-            self.assertIsNone(io.find_haadf(src))
-        with io.Source(p) as src:
-            self.assertEqual(src.calibration, {"scan_x_A": .5, "scan_y_A": .3125,
-                                                "defocus_nm": 1, "semiangle_mrad": 32})
-            self.assertEqual(io.find_haadf(src), str(ref))
-            for bad in [self.a, np.ones((7, 5)), np.ones((5, 7), dtype=complex)]:
-                np.save(ref, bad)
-                self.assertIsNone(io.find_haadf(src))
-            np.save(ref, np.ones(self.a.shape[:2]))
-            info["metadata"]["scan"]["scan_id"] = "scan2"
-            ref_meta.write_text(json.dumps(info))
-            self.assertIsNone(io.find_haadf(src))
+        for path in (p, ref):
+            path.with_suffix(".json").write_text(json.dumps({
+                "metadata": {"scan": {"scan_id": "scan1"}},
+                "spatial_calibrations": [{"scale": 0.123, "units": "nm"}] * 4
+            }))
 
-    def test_invalid_sidecar_ignored(self):
-        sidecar = self.path.with_suffix(".json")
-        for data in [b"broken", b"[]", b'{"metadata":3}', b'{"spatial_calibrations":[1,2,3,4]}',
-                     b'{"metadata":{"hardware_source":{"ImageRonchigram":{"C10":-1e-9}}}}'
-                     + b" " * (2 * 1024**2)]:
-            sidecar.write_bytes(data)
-            with io.Source(self.path) as src:
-                self.assertEqual(src.calibration, {})
-                self.assertIsNone(io.find_haadf(src))
+        def guard(func):
+            def checked(path, *args, **kwargs):
+                if isinstance(path, (str, bytes, os.PathLike)):
+                    target = Path(os.fsdecode(path))
+                    if target.parent == self.folder and target != p:
+                        self.fail(f"探测了未指定的文件 {target.name}")
+                    if target == self.folder and func in (listdir, scandir):
+                        self.fail("扫描了文件所在的目录")
+                return func(path, *args, **kwargs)
+            return checked
+
+        listdir, scandir = os.listdir, os.scandir
+        with ExitStack() as guards:
+            for obj, names in ((builtins, ["open"]), (streams, ["open"]),
+                               (os, ["open", "stat", "listdir", "scandir"]),
+                               (Path, ["is_file", "exists"])):
+                for name in names:
+                    guards.enter_context(patch.object(obj, name, guard(getattr(obj, name))))
+            with io.Source(p) as src:
+                self.assertFalse(hasattr(src, "calibration"))
+                self.assertSame(src.read(1, 4, 2, 7), self.crop)
+
+    def test_byte_exact_nonfinite_and_permuted_axes(self):
+        # 保留不同 NaN 的符号和载荷、正负无穷、负零以及负强度。
+        for order in (">", "<"):
+            a = self.a.astype(order + "f4")
+            a.view(order + "u4")[1, 2] = [[0x7fc000ab, 0xffc01234, 0x7f800000],
+                                         [0xff800000, 0x80000000, 0xc2480000]]
+            stored = a.transpose(3, 1, 0, 2)
+            h5_path = self.folder / "input.h5"
+            np.save(self.path, np.asfortranarray(stored))
+            with h5py.File(h5_path, "w") as h5:
+                h5.create_dataset("data", data=stored)
+            for source in (self.path, h5_path):
+                for ext in (".npy", ".h5"):
+                    out = self.folder / f"result{ext}"
+                    with self.subTest(order=order, src=source.suffix, dst=ext):
+                        with io.Source(source, axes="xXYy") as src:
+                            with patch.object(io, "_BLOCK_BYTES", 1):
+                                io.save_crop(src, out, self.roi)
+                        if ext == ".npy":
+                            actual = np.load(out, allow_pickle=False)
+                        else:
+                            with h5py.File(out, "r") as h5:
+                                actual = h5["data"][:]
+                        self.assertSame(actual, a[1:4, 2:7])
 
     def test_raw(self):
         p = self.path.with_suffix(".raw")

@@ -15,9 +15,6 @@ import numpy as np
 
 _AXES = "YXyx"
 _BLOCK_BYTES = 32 * 1024**2
-_CAL_KEYS = ("scan_x_A", "scan_y_A", "angle_mrad_per_px")
-_LENGTH_A = {"Å": 1, "Å": 1, "angstrom": 1, "nm": 10, "pm": 0.01,
-             "µm": 1e4, "μm": 1e4, "um": 1e4, "m": 1e10}
 
 
 def _is_cube(obj):
@@ -38,112 +35,6 @@ def list_datasets(path):
 
     with h5py.File(path, "r") as f:
         f.visititems(visit)
-    return result
-
-
-def _positive(value):
-    try:
-        value = float(value)
-        if math.isfinite(value) and value > 0:
-            return value
-    except (ValueError, TypeError, OverflowError):
-        pass
-    return None
-
-
-def _nion_sidecar(path):
-    """仅解析邻近同名的常规小文件，标定缺失时不影响读取 NPY。"""
-    sidecar = Path(path).with_suffix(".json")
-    limit = 2 * 1024**2
-    try:
-        if not sidecar.is_file() or sidecar.stat().st_size > limit:
-            return {}
-        with sidecar.open("rb") as stream:
-            data = stream.read(limit + 1)
-        obj = json.loads(data) if len(data) <= limit else None
-        return obj if isinstance(obj, dict) else {}
-    except (OSError, ValueError, RecursionError):
-        return {}
-
-
-def _nested(obj, *keys):
-    for key in keys:
-        obj = obj.get(key) if isinstance(obj, dict) else None
-    return obj
-
-
-def _nion_calibration(info, axes):
-    result = {}
-    spatial = info.get("spatial_calibrations")
-    if isinstance(spatial, list) and len(spatial) == 4:
-        for axis in "XY":
-            item = spatial[axes.index(axis)]
-            unit = _LENGTH_A.get(str(_nested(item, "units")).strip())
-            raw_scale = _nested(item, "scale")
-            scale = _positive(raw_scale) if type(raw_scale) in (float, int) else None
-            if unit and scale and math.isfinite(scale * unit):
-                result[f"scan_{axis.lower()}_A"] = scale * unit
-    ronch = _nested(info, "metadata", "hardware_source", "ImageRonchigram")
-    for field, key, factor in (("C10", "defocus_nm", -1e9), ("probe_ha", "semiangle_mrad", 1e3)):
-        value = _nested(ronch, field)
-        if type(value) in (float, int):
-            try:
-                scaled = value * factor
-            except OverflowError:
-                continue
-            if math.isfinite(scaled) and (field == "C10" or scaled > 0):
-                result[key] = scaled
-    return result
-
-
-def find_haadf(source):
-    """配对 Nion Swift 同目录、同前后缀、同 scan_id 的原始 HAADF 图。"""
-    if not getattr(source, "_scan_id", None) or source.axes != _AXES:
-        return None
-    path = Path(source.path)
-    if path.suffix.lower() != ".npy" or "EELS-Image" not in path.stem:
-        return None
-    other = path.with_name(path.name.replace("EELS-Image", "HAADF", 1))
-    if _nested(_nion_sidecar(other), "metadata", "scan", "scan_id") != source._scan_id:
-        return None
-    try:
-        if other.is_file():
-            ref = np.load(other, mmap_mode="r", allow_pickle=False)
-            if isinstance(ref, np.ndarray) and ref.shape == source.shape[:2] and ref.dtype.kind in "buif":
-                return str(other)
-    except (OSError, ValueError, TypeError, EOFError, OverflowError):
-        pass
-    return None
-
-
-def _calibration(data, axes):
-    # 显式单位优先。只识别 HyperSpy 的等间距轴，不把 1/Å 当成角度。
-    result = {}
-    for key in _CAL_KEYS:
-        value = _positive(data.attrs.get(key))
-        if value is not None:
-            result[key] = value
-    angles = {"mrad": 1, "rad": 1000, "µrad": 0.001, "μrad": 0.001}
-    scales = {}
-    for i, axis in enumerate(axes):
-        group = data.parent.get(f"axis-{i}")
-        if not isinstance(group, h5py.Group):
-            continue
-        attrs = group.attrs
-        if attrs.get("_type", "UniformDataAxis") != "UniformDataAxis":
-            continue
-        scale = _positive(attrs.get("scale"))
-        units = attrs.get("units")
-        if isinstance(units, bytes):
-            units = units.decode("utf-8", "replace")
-        factor = (_LENGTH_A if axis.isupper() else angles).get(str(units).strip())
-        if scale and factor:
-            scales[axis] = scale * factor
-    for axis in "XY":
-        if axis in scales:
-            result.setdefault(f"scan_{axis.lower()}_A", scales[axis])
-    if "x" in scales and "y" in scales and math.isclose(scales["x"], scales["y"]):
-        result.setdefault("angle_mrad_per_px", scales["x"])
     return result
 
 
@@ -177,7 +68,7 @@ def _bounds(roi, shape):
 
 
 class Source:
-    """只读数据源，须在 with 中使用。axes 按文件中从第 0 到第 3 轴标记。"""
+    """只读指定的数组，不探测旁文件或读取标定属性。axes 按存储顺序标记各轴。"""
 
     def __init__(self, path, dataset=None, axes="YXyx", raw_shape=None,
                  raw_dtype="<f4", offset=0, frame_gap=0):
@@ -193,18 +84,11 @@ class Source:
     def __enter__(self):
         if self._data is not None:
             raise RuntimeError("数据源已打开。")
-        self.calibration = {}
-        self._scan_id = None
         try:
             if self._raw[0] is not None:
                 data = _raw_array(self.path, *self._raw, self.axes)
             elif Path(self.path).suffix.lower() == ".npy":
                 data = np.load(self.path, mmap_mode="r", allow_pickle=False)
-                info = _nion_sidecar(self.path)
-                self.calibration = _nion_calibration(info, self.axes)
-                scan_id = _nested(info, "metadata", "scan", "scan_id")
-                if isinstance(scan_id, str) and scan_id.strip():
-                    self._scan_id = scan_id
             elif h5py.is_hdf5(self.path):
                 if not self.dataset:
                     choices = list_datasets(self.path)
@@ -218,7 +102,6 @@ class Source:
                 if not isinstance(data, h5py.Dataset):
                     raise ValueError("未找到选择的 HDF5 数据集。")
                 self.dataset = data.name
-                self.calibration = _calibration(data, self.axes)
             else:
                 raise ValueError("无法识别文件。请为 RAW 数据指定形状和类型。")
             if not _is_cube(data):
@@ -283,15 +166,11 @@ def save_crop(source, path, roi, metadata=None, progress=None, cancel=None):
             else:
                 h5 = stack.enter_context(h5py.File(tmp, "w"))
                 out = h5.create_dataset("data", shape=shape, dtype=source.dtype)
-                meta = {**source.calibration, **(metadata or {})}
                 out.attrs.update(axes=_AXES, source_file=original.name,
                                  source_axes=source.axes, roi_xyxy=(x0, y0, x1, y1),
-                                 metadata_json=json.dumps(meta, ensure_ascii=False))
+                                 metadata_json=json.dumps(metadata or {}, ensure_ascii=False))
                 if source.dataset:
                     out.attrs["source_dataset"] = source.dataset
-                for key in _CAL_KEYS:
-                    if key in meta and _positive(meta[key]) is not None:
-                        out.attrs[key] = float(meta[key])
             done = 0
             for y in range(0, height, rows):
                 end_y = min(height, y + rows)

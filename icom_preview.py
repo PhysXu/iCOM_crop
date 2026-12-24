@@ -10,7 +10,6 @@ from scipy.ndimage import gaussian_filter, median_filter, distance_transform_edt
 
 from icom_core import (Parameters, check, compute_com, estimate_rotation,
                        integrate, rotate, sample_disk)
-import icom_io as io
 from icom_focus import FocusFit, fit_focus
 
 CACHE_LIMIT = 240 * 1024**2
@@ -54,7 +53,7 @@ def resolve(gx, gy, p, references):
             theta = reverse(theta)
         return theta, '  ·  '.join(f'{name}  r={abs(r):.2f}' for name, r in strong), True
     why = '参考方向冲突' if strong else '参考信号不足'
-    return theta, why + '，请核对 180° 方向', False
+    return theta, why + '，方向与离焦符号未定', False
 
 
 def suppress_spikes(pair):
@@ -83,7 +82,6 @@ class Analysis:
     cache: object
     origin: tuple
     stamp: tuple
-    meta: dict
 
 
 @dataclass
@@ -115,26 +113,12 @@ class _Buffer:
         return self.data[y:yy, x:xx]
 
 
-def prepare(source, spec, progress, cancel, demo=None):
+def prepare(source, spec, progress, cancel):
     check(cancel)
     h, w, ny, nx = source.shape
     avg, (cx, cy, r) = sample_disk(source, cancel)
-    meta = source.calibration.copy()
-    if demo is not None:
-        p = Parameters(**demo)
-    else:
-        ax, ay = (meta.get(k, 0.) for k in ('scan_x_A', 'scan_y_A'))
-        if not ax or not ay:
-            ax = ay = 0.
-        da = meta.get('angle_mrad_per_px', 0.) or (meta.get('semiangle_mrad', 0.)/r if r else 0.)
-        df = meta.get('defocus_nm', 0.) if da and ax else 0.
-        # Include the rim rather than cutting through the edge of the BF disk.
-        p = Parameters(round(cx, 3), round(cy, 3), round(1.12*r, 3),
-                       round(ax, 6), round(ay, 6), round(da, 6), 0., round(df, 3))
+    p = Parameters(round(cx, 3), round(cy, 3), round(1.12*r, 3))
     refs = []
-    haadf = io.find_haadf(source)
-    if haadf:
-        refs.append(('HAADF', np.load(haadf, allow_pickle=False)))
     radial = np.hypot(np.arange(ny)[:, None]-cy, np.arange(nx)-cx)
     outer = min(cx+.5, cy+.5, nx-cx-.5, ny-cy-.5)
     annulus = (radial >= 1.35*r) & (radial <= outer)
@@ -166,13 +150,17 @@ def prepare(source, spec, progress, cancel, demo=None):
                     v = np.asarray(a, dtype=np.float32, order='C')
                     if not (v.min() >= 0 and np.isfinite(v.max())):
                         v = np.nan_to_num(np.maximum(v, 0.), copy=False, posinf=0)
-                    adf[y:yy, x:xx] = (v.reshape(-1, ny*nx) @ annulus.ravel().astype('f')).reshape(yy-y, xx-x)
+                    # Normalize by measured dose to limit scan-current artefacts.
+                    signal = v.reshape(-1, ny*nx) @ annulus.ravel().astype('f')
+                    dose = v.sum(axis=(2, 3), dtype=np.float64)
+                    np.divide(signal.reshape(dose.shape), dose, where=dose > 0,
+                              out=adf[y:yy, x:xx])
                 done += (yy-y)*(xx-x)
                 progress(done/(h*w))
     if make_adf:
         refs.append(('虚拟 ADF', adf))
     return Analysis(spec, source.shape, source.dtype, avg, (cx, cy, r), p, refs, cache,
-                    (x0, y0), file_stamp(source.path), meta)
+                    (x0, y0), file_stamp(source.path))
 
 
 def _choose_buffer(source, info, p):
@@ -210,7 +198,7 @@ def reconstruct(source, info, p, progress, cancel, previous=None, auto=False, cl
     if reuse:
         raw, flux = previous.raw, previous.flux
     else:
-        plain_p = replace(local, defocus_nm=0., rotation_deg=0., flip_y=False)
+        plain_p = replace(local, shear=0., rotation_deg=0., flip_y=False)
         flux = np.empty(info.shape[:2])
         raw = compute_com(src, plain_p, lambda v: progress(.45*v), cancel, frame_flux=flux)
     check(cancel)
@@ -231,19 +219,20 @@ def reconstruct(source, info, p, progress, cancel, previous=None, auto=False, cl
     elif reuse and p == previous.p and previous.filtered == clean and not auto:
         fit = previous.fit
     if fit is not None:
-        p = replace(p, rotation_deg=round(fit.angle, 3), defocus_nm=round(fit.defocus, 3))
+        p = replace(p, rotation_deg=round(fit.angle, 3), shear=round(fit.shear, 6))
         reason, resolved = fit.direction, fit.resolved
     elif auto:
+        if focus:
+            p = replace(p, shear=0.)
         theta, reason, resolved = resolve(gx, gy, p, info.refs)
         p = replace(p, rotation_deg=round(theta, 3))
     elif (reuse and previous.filtered == clean and previous.p.rotation_deg == p.rotation_deg
-          and previous.p.flip_y == p.flip_y and previous.p.scan_x_A == p.scan_x_A
-          and previous.p.scan_y_A == p.scan_y_A):
+          and previous.p.flip_y == p.flip_y and previous.p.aspect == p.aspect):
         reason, resolved = previous.direction, previous.resolved
     plain = integrate(*rotate(gx, gy, p.rotation_deg, p.flip_y), p)
     corrected = plain
-    if p.defocus_nm:
-        local = replace(local, rotation_deg=p.rotation_deg, defocus_nm=p.defocus_nm)
+    if p.shear:
+        local = replace(local, rotation_deg=p.rotation_deg, shear=p.shear)
         start = .70 if focus else (0. if reuse else .45)
         pair = compute_com(src, local, lambda v: progress(start + (1-start)*v),
                            cancel, normalize_frames=clean, replacements=_dropouts(flux) if clean else None)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 import sys
 import tempfile
@@ -16,7 +16,7 @@ from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal, QLocale, QRectF, QPoin
 from PyQt5.QtGui import QPainterPath, QColor, QIcon, QPainter, QPen, QPixmap, QKeySequence, QPalette
 
 from icom_core import Parameters
-from icom_demo import PARAMS, generate_demo
+from icom_demo import generate_demo
 from icom_import import choose_source, axis_options
 from icom_io import Source, save_crop
 from icom_preview import prepare, reconstruct, file_stamp, reverse
@@ -196,8 +196,8 @@ class Curve(W.QWidget):
             p.drawText(QRectF(1, pos(left, level).y()-10, 46, 20), Qt.AlignCenter, f'{level:.2f}')
         for value in np.linspace(left, right, 5):
             at = pos(value, low)
-            p.drawText(QRectF(at.x()-31, panel.bottom()+4, 62, 20), Qt.AlignCenter, f'{value:.1f}')
-        p.drawText(QRectF(0, self.height()-27, self.width(), 21), Qt.AlignCenter, '离焦量 Δf (nm)')
+            p.drawText(QRectF(at.x()-31, panel.bottom()+4, 62, 20), Qt.AlignCenter, f'{value:.3f}')
+        p.drawText(QRectF(0, self.height()-27, self.width(), 21), Qt.AlignCenter, '离焦剪切 b  (扫描 px / 衍射 px)')
         path = QPainterPath()
         path.moveTo(pos(left, f.scores[0]))
         for x, y in zip(f.grid[1:], f.scores[1:]):
@@ -205,10 +205,10 @@ class Curve(W.QWidget):
         p.setPen(QPen(QColor('#008574'), 2.4))
         p.drawPath(path)
         p.setPen(QPen(QColor('#c76a16'), 1.4, Qt.DashLine))
-        p.drawLine(pos(f.defocus, low), pos(f.defocus, 1.))
+        p.drawLine(pos(f.shear, low), pos(f.shear, 1.))
         p.setPen(Qt.NoPen)
         p.setBrush(QColor('#c76a16'))
-        p.drawEllipse(pos(f.defocus, 1.), 4.5, 4.5)
+        p.drawEllipse(pos(f.shear, 1.), 4.5, 4.5)
 
 
 class FocusDialog(W.QDialog):
@@ -219,14 +219,16 @@ class FocusDialog(W.QDialog):
         v = W.QVBoxLayout(self)
         v.setContentsMargins(22, 20, 22, 18)
         v.setSpacing(10)
-        v.addLayout(row(label(f'Δf  {f.defocus:+.2f} nm     θ  {f.angle:+.2f}°', 'brand'),
+        v.addLayout(row(label(f'b  {f.shear:+.4f}     θ  {f.angle:+.2f}°', 'brand'),
                         None, label(f'视差拟合度  {f.agreement:.3f}', 'tag')))
-        v.addWidget(label(f'邻像素相位斜率  {f.slope_nm:+.2f} nm    ·    最小旋度方向性  {f.curl_contrast:.3f}'))
+        v.addWidget(label(f'邻像素相位斜率  {f.initial_shear:+.4f}    ·    最小旋度方向性  {f.curl_contrast:.3f}'))
         v.addWidget(label(f'归一化重构得分    /    {len(f.grid)} 个焦面    /    {f.n_views} 个虚拟探测像素    /    {f.n_frequencies} 个频率', 'muted'))
         v.addWidget(Curve(f), 1)
         x, y, w, h = f.scan_region
         v.addWidget(label(f'拟合范围  X [{x}, {x+w})    Y [{y}, {y+h})    ·    {f.direction}', 'muted'))
-        note = label('橙线表示峰顶局部抛物线拟合。得分为纵向积分功率减去横向泄漏，拟合度衡量视差模型的一致性。', 'muted')
+        note = label(('近焦模式下视差较弱，使用零附近的重构峰，离焦正负号可能不稳定。' if f.near_focus else
+                      '视差拟合度衡量相邻衍射像素的相位差与单一离焦模型的一致性。') +
+                     '橙线为局部抛物线拟合峰值。曲线显示纵向积分功率减去横向泄漏。', 'muted')
         note.setWordWrap(True)
         v.addWidget(note)
         v.addLayout(row(None, button('关闭', self.accept)))
@@ -434,34 +436,26 @@ class MainWindow(W.QWidget):
         self.flip = W.QCheckBox('镜像 qy')
         self.flip.setToolTip('在旋转前翻转探测器 Y 分量。改变后请重新估角。')
         self.flip.toggled.connect(self.changed)
-        v.addLayout(row(self.flip, None, button('载入参考 ADF…', self.add_ref, 'link')))
+        v.addWidget(self.flip)
         self.evidence = label('用 ADF 相关性判断方向', 'muted')
         self.evidence.setWordWrap(True)
         v.addWidget(self.evidence)
         v.addWidget(line())
-        v.addLayout(row(label('离焦补偿', 'title'), None, button('恢复标定', self.restore, 'link')))
-        q = self._number('defocus_nm', -1e6, 1e6, 3, .5)
-        q.setToolTip('Δf = −C10。采用 nm，设为 0 关闭补偿。')
-        v.addLayout(row(label('Δf  (nm)'), (q, 1), button('归零', lambda: q.setValue(0))))
-        self.equal = W.QCheckBox('X = Y')
-        self.equal.toggled.connect(self.link_steps)
-        v.addLayout(row(label('扫描步长 (Å)'), None, self.equal))
-        x = self._number('scan_x_A', decimals=6, step=.01, special='未标定')
-        y = self._number('scan_y_A', decimals=6, step=.01, special='未标定')
-        v.addLayout(row(label('X', 'muted'), (x, 1), label('Y', 'muted'), (y, 1)))
-        a = self._number('angle_mrad_per_px', decimals=6, step=.05, special='未标定')
-        a.setToolTip('探测器每像素对应的散射角。可用会聚半角 ÷ 明场盘半径。')
-        v.addLayout(row(label('角标定 (mrad/px)'), (a, 1)))
-        self.cal = label('Δf = −C10', 'muted')
-        self.cal.setWordWrap(True)
-        v.addWidget(self.cal)
+        v.addLayout(row(label('离焦补偿', 'title'), None, label('仅用 4D 数据', 'tag')))
+        q = self._number('shear', -1e5, 1e5, 6, .01)
+        q.setToolTip('b 表示每个衍射像素对应的扫描位移。设为 0 可关闭补偿。')
+        v.addLayout(row(label('剪切 b'), (q, 1), button('归零', lambda: q.setValue(0))))
+        v.addWidget(label('单位为扫描像素 / 衍射像素', 'muted'))
+        self.edge = label('', 'strong')
+        self.edge.setToolTip('盘缘位移 = b × 明场盘半径。无物理标定时，无法从像素位移唯一换算为 nm。')
+        v.addWidget(self.edge)
         self.clean = W.QCheckBox('归一化与异常点抑制')
         self.clean.setChecked(True)
         self.clean.setToolTip('补偿前用相邻帧填补稀疏的帧强度异常，再按积分区域归一化。估角与显示时抑制稀疏 COM 异常点。仅用于预览。')
         self.clean.toggled.connect(self.changed)
         v.addWidget(self.clean)
         self.joint = button('拟合离焦与夹角', self.fit_both, 'primary',
-                            '用加权最小旋度求角度，以邻像素相位和 65 个焦面的非迭代重构拟合 Δf。')
+                            '用加权最小旋度求角度，以邻像素相位和 65 个焦面的非迭代重构拟合离焦剪切 b。')
         self.details = button('拟合曲线', self.fit_dialog, 'link')
         v.addLayout(row((self.joint, 1), self.details))
         self.fit_note = label('', 'muted')
@@ -575,27 +569,14 @@ class MainWindow(W.QWidget):
                 generate_demo(spec['path'])
             stamp = file_stamp(spec['path'])
             with Source(**spec) as source:
-                report('正在识别明场盘和扫描标定…', 0.)
+                report('正在定位明场盘…', 0.)
                 def reading(v):
-                    report(f'正在读取衍射数据和计算参考图   {v:.0%}', v*.65)
-                info = prepare(source, spec, reading, cancel, PARAMS if demo else None)
+                    report(f'正在读取衍射数据和计算虚拟 ADF   {v:.0%}', v*.65)
+                info = prepare(source, spec, reading, cancel)
                 def rendering(v):
                     report('正在拟合离焦与夹角…' if .45 < v < .70 else '正在计算 COM 与 iCOM…', .65+.35*v)
-                initial = info.initial
-                # Extreme or stale metadata must not prevent opening the source.
-                try:
-                    should_fit = bool(not demo and initial.scan_x_A and initial.angle_mrad_per_px
-                                      and info.disk[2] and min(info.shape[:2]) >= 32)
-                    result = reconstruct(source, info, initial, rendering, cancel,
-                                         auto=not demo, focus=should_fit)
-                except ValueError:
-                    if not initial.defocus_nm:
-                        raise
-                    result = reconstruct(source, info, replace(initial, defocus_nm=0.),
-                                         rendering, cancel, auto=not demo)
-                if demo:
-                    result.direction = '模拟数据  ·  已知方向 +32°'
-                    result.resolved = True
+                result = reconstruct(source, info, info.initial, rendering, cancel,
+                                     auto=True, focus=True)
                 if stamp != file_stamp(source.path):
                     raise ValueError('读取期间源文件发生变化，请重新打开。')
                 return info, result, demo
@@ -622,26 +603,14 @@ class MainWindow(W.QWidget):
         self.fields['radius_px'].setMaximum(math.hypot(nx, ny))
         self.disk_size.setText(f'明场盘半径 ≈ {info.disk[2]:.2f} px   ·   点击图像定心'
                                if info.disk[2] else '未识别明场盘，点击图像定心')
-        if 'semiangle_mrad' in info.meta and info.disk[2]:
-            self.cal.setText('会聚半角 %.3g mrad  ·  Δf = −C10' % info.meta['semiangle_mrad'])
-        elif self.is_demo:
-            self.cal.setText('示例参数  ·  Δf = −C10')
-        elif info.initial.angle_mrad_per_px:
-            self.cal.setText('已读取角标定  ·  Δf = −C10')
-        else:
-            self.cal.setText('角标定 = 会聚半角 ÷ 明场盘半径')
         self.mode.clear()
         self.mode.addItems(['iCOM', '未补偿 iCOM'] + [name for name, _ in info.refs])
         self.highpass.setChecked(True)
         self.inverse.setChecked(False)
         self.clean.setChecked(result.filtered)
-        self.equal.setChecked(result.p.scan_x_A == result.p.scan_y_A)
-        self.fields['scan_y_A'].setEnabled(not self.equal.isChecked())
         self.syncing = False
         self.show_result(result, reset=True)
         self._enable()
-        if info.initial.defocus_nm and not result.p.defocus_nm:
-            self.hint('元数据中的离焦参数无法应用，已使用未补偿预览。请核对扫描步长、角标定与离焦量。')
 
     def show_result(self, result, reset=False):
         self.syncing = True
@@ -652,20 +621,19 @@ class MainWindow(W.QWidget):
         self.mode.setCurrentIndex(0)
         self.evidence.setText(result.direction)
         self.evidence.setStyleSheet('color:#007464;' if result.resolved else 'color:#95560d;')
-        self.evidence.setToolTip('未补偿 iCOM 与参考图的带通相关系数。弱相关或冲突时需人工核对。')
+        self.evidence.setToolTip('虚拟 ADF 由此 4D 数组的明场盘外散射生成。假设样品投影势与散射强度正相关，用带通相关系数选择方向。')
         fit = result.fit
         self.details.setEnabled(fit is not None)
         if fit:
-            msg = f'最小旋度  ·  视差拟合度 {fit.agreement:.2f}'
-        elif self.is_demo:
-            msg = '合成晶格  ·  可用上方按钮测试拟合'
+            msg = ('近焦  ·  视差弱，离焦符号需谨慎解读' if fit.near_focus else
+                   f'最小旋度  ·  视差拟合度 {fit.agreement:.3f}')
         elif result.notice:
-            msg = '联合拟合未通过，保留标定值。悬停查看原因。'
+            msg = '未补偿离焦，悬停查看原因'
         else:
-            msg = '当前为手动或文件标定的离焦量'
+            msg = '当前使用手动设置的离焦剪切'
         self.fit_note.setText(msg)
         self.fit_note.setToolTip(result.notice or msg)
-        self.fit_note.setStyleSheet('color:#95560d;' if result.notice else 'color:#586e7e;')
+        self.fit_note.setStyleSheet('color:#95560d;' if result.notice or (fit and fit.near_focus) else 'color:#586e7e;')
         self.syncing = False
         self.changed()
         self.render(reset=reset)
@@ -681,13 +649,12 @@ class MainWindow(W.QWidget):
             a = self.result.corrected if i == 0 else self.result.plain
             if self.highpass.isChecked():
                 a = a-gaussian_filter(a, 4)
-            df = p.defocus_nm if i == 0 else 0.
+            df = p.shear if i == 0 else 0.
             extra = '  ·  镜像 qy' if p.flip_y else ''
-            span = f'    ·    {self.info.shape[1]*p.scan_x_A/10:.2f} × {self.info.shape[0]*p.scan_y_A/10:.2f} nm' if p.scan_x_A else ''
-            self.summary.setText(f'θ  {p.rotation_deg:+.2f}°    ·    Δf  {df:+g} nm{extra}    ·    {self.info.shape[1]} × {self.info.shape[0]} px{span}')
+            self.summary.setText(f'θ  {p.rotation_deg:+.2f}°    ·    b  {df:+.4f}{extra}    ·    {self.info.shape[1]} × {self.info.shape[0]} px')
         else:
             a = self.info.refs[i-2][1]
-            self.summary.setText('ADF 参考图    ·    与扫描坐标对齐')
+            self.summary.setText('虚拟 ADF    ·    同一四维数组的明场盘外散射')
         self.highpass.setEnabled(i < 2)
         img = gray_image(a)
         if self.inverse.isChecked():
@@ -697,16 +664,12 @@ class MainWindow(W.QWidget):
     def parameters(self):
         return Parameters(**{k: q.value() for k, q in self.fields.items()}, flip_y=self.flip.isChecked())
 
-    def link_steps(self):
-        self.fields['scan_y_A'].setEnabled(not self.equal.isChecked())
-        self.changed()
-
     def changed(self):
         if self.syncing:
             return
-        if self.equal.isChecked():
-            self.fields['scan_y_A'].setValue(self.fields['scan_x_A'].value())
         p = self.parameters()
+        radius = self.info.disk[2] if self.info else 0
+        self.edge.setText(f'盘缘位移  {p.shear*radius:+.2f} 扫描像素' if radius else '未识别明场盘边缘')
         self.disk.mask = (p.center_x, p.center_y, p.radius_px)
         self.disk.update()
         if self.result is not None:
@@ -727,32 +690,6 @@ class MainWindow(W.QWidget):
         x, y, r = self.info.disk
         self.pick_center(x, y)
         self.fields['radius_px'].setValue(round(1.12*r, 3))
-
-    def restore(self):
-        p = self.info.initial
-        self.equal.setChecked(p.scan_x_A == p.scan_y_A)
-        for key in ['scan_x_A', 'scan_y_A', 'angle_mrad_per_px', 'defocus_nm']:
-            self.fields[key].setValue(getattr(p, key))
-
-    def add_ref(self):
-        path, _ = W.QFileDialog.getOpenFileName(self, '选择与当前扫描对齐的二维 ADF', self.directory,
-                                                'NumPy (*.npy)')
-        if path:
-            try:
-                img = np.load(path, mmap_mode='r', allow_pickle=False)
-                if img.shape != self.info.shape[:2] or img.dtype.kind not in 'bifu' or not np.isfinite(img).all():
-                    raise ValueError('请提供形状为 (扫描 Y, 扫描 X)、已对齐且数值有限的二维 ADF。')
-                if self.info.refs and self.info.refs[0][0] == '外部 ADF':
-                    self.info.refs.pop(0)
-                    self.mode.removeItem(2)
-                self.info.refs.insert(0, ('外部 ADF', np.array(img)))
-                self.mode.insertItem(2, '外部 ADF')
-                if self.result.fit:
-                    self.fit_both()
-                else:
-                    self.auto()
-            except (OSError, ValueError) as e:
-                self.warn(e)
 
     def auto(self):
         self.refresh(True)
@@ -806,9 +743,7 @@ class MainWindow(W.QWidget):
             q.blockSignals(False)
         if roi:
             size = size_text((c-a)*(d-b)*nx*ny*self.info.dtype.itemsize)
-            p = self.result.p
-            span = f'    ·    {(c-a)*p.scan_x_A/10:.2f} × {(d-b)*p.scan_y_A/10:.2f} nm' if p.scan_x_A else ''
-            self.out_text.setText(f'[{d-b}, {c-a}, {ny}, {nx}]    ·    {size}{span}')
+            self.out_text.setText(f'[{d-b}, {c-a}, {ny}, {nx}]    ·    {self.info.dtype}    ·    {size}')
             self.out_text.setToolTip(f'data[{b}:{d}, {a}:{c}, :, :]   ·   {self.info.dtype}')
         else:
             self.out_text.setText('拖动框选，或输入起点和宽高')
@@ -848,7 +783,7 @@ class MainWindow(W.QWidget):
         info, roi = self.info, self.canvas.roi
         metadata = dict(asdict(self.result.p), preview_cleanup=self.result.filtered,
                         direction=self.result.direction, synthetic=self.is_demo,
-                        convention='xy screen, clockwise detector to scan; defocus=-C10')
+                        convention='xy screen, clockwise detector to scan, b = scan pixels per detector pixel')
         if self.result.fit:
             metadata['focus_fit'] = asdict(self.result.fit)
         def work(report, cancel):
@@ -867,12 +802,11 @@ class MainWindow(W.QWidget):
         W.QMessageBox.information(self, 'iCOM Crop 使用说明',
             '1. 打开四维实数数据，核对文件轴序。Y、X 是扫描轴，qy、qx 是衍射轴。\n\n'
             '2. 点击平均衍射图可修改中心。积分半径单位是探测器像素，设为 0 即全盘。\n\n'
-            '3. 有扫描步长和角标定时，打开实验文件会尝试联合拟合。点击“拟合离焦与夹角”可重新计算，'
-            '“仅估角”使用未补偿 COM。最小旋度给出两个相差 180° 的方向。软件对照同扫描 HAADF 或虚拟 ADF，'
-            '选取 iCOM 局部对比正相关的方向。若信号不足，可载入已对齐 ADF 或手动切换 180°。'
-            '角度按衍射到扫描的方向计算，屏幕顺时针为正。\n\n'
-            '4. 联合拟合时方向相差 180° 的另一解同时反转 Δf 的符号。也可手动填写 Δf = −C10，再点更新。离焦补偿按探测角平移虚拟图像，'
-            '用于定位。去背景和反色仅影响显示。\n\n'
+            '3. 打开时仅从四维数组拟合。角度从衍射坐标转到扫描坐标，屏幕顺时针为正。'
+            '最小旋度给出相差 180° 的方向。假设投影势和盘外散射正相关，软件通过同一数据的虚拟 ADF 选方向。'
+            '信号不足会提示未定。“切换 180°”可对比另一支。\n\n'
+            '4. 默认扫描和探测器均为正方形像素。非迭代重构拟合离焦剪切 b，单位为扫描像素 / 衍射像素。'
+            '仅凭像素数组无法换算绝对离焦 nm。切换联合拟合的方向时，b 同时变号。去背景和反色仅影响显示。\n\n'
             '5. 拖动绘制选区，拖边框调整，方向键微调。X、Y 从 0 开始。另存只裁剪原始扫描轴，'
             '四维输出固定为 [Y, X, qy, qx]。')
 
@@ -913,7 +847,7 @@ def smoke_test(app):
         gui.fit_both()
         wait()
         fit = gui.result.fit
-        if not fit or abs(fit.angle-32) > 2 or abs(fit.defocus-12) > 1:
+        if not fit or not fit.resolved or abs(fit.angle-32) > 2 or abs(fit.shear-2/3) > .07:
             raise RuntimeError('示例离焦拟合异常')
         dlg = FocusDialog(fit, gui)
         dlg.show()

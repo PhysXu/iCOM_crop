@@ -97,7 +97,7 @@ class ScanView(QWidget):
     def set_data(self, image, params, reset=False):
         self.image = image
         self.nx, self.ny = image.width(), image.height()
-        self.sx, self.sy = params.scan_x_A, params.scan_y_A
+        self.sx, self.sy = 1., params.aspect
         if reset:
             self.set_roi(None)
             self.fit()

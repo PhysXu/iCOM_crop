@@ -4,14 +4,13 @@
 """
 
 import numpy as np
-from scipy.ndimage import gaussian_filter, shift
+from scipy.ndimage import convolve, gaussian_filter, shift
 from scipy.special import expit
 
 
 PARAMS = dict(
-    scan_x_A=0.45, scan_y_A=0.45, angle_mrad_per_px=2.5,
-    rotation_deg=32.0, defocus_nm=12.0,
-    center_x=11.5, center_y=11.5, radius_px=9.0,
+    center_x=15.5, center_y=15.5, radius_px=9.0,
+    rotation_deg=32.0, shear=2/3,
 )
 
 
@@ -60,13 +59,18 @@ def _sample(y, x, rng):
 def generate_demo(path):
     """写入标准轴序 (scan_y, scan_x, q_y, q_x) 的 uint16 .npy 文件。"""
     rng = np.random.default_rng(431)
-    ny, nx, nq = 180, 216, 24
+    ny, nx, nq = 180, 216, 32
     potential = _sample(*np.indices((ny, nx)), rng)
     gy, gx = np.gradient(potential)
     p = PARAMS
     a = np.deg2rad(p['rotation_deg'])
     c, s = np.cos(a), np.sin(a)
-    distance = 0.01 * p['defocus_nm'] * p['angle_mrad_per_px']
+    # 用几何离焦圆斑平均非负投影势，独立生成盘外散射强度。
+    disk_radius = 8.2
+    blur = abs(p['shear']) * disk_radius
+    axis = np.arange(-np.ceil(blur), np.ceil(blur) + 1)
+    probe = np.clip(blur + 0.5 - np.hypot(axis[:, None], axis), 0, 1)
+    adf = convolve(np.maximum(potential, 0), probe / probe.sum())
     data = np.empty((ny, nx, nq, nq), dtype=np.uint16)
     for iy, ix in np.ndindex(nq, nq):
         qx, qy = ix - p['center_x'], iy - p['center_y']
@@ -74,12 +78,12 @@ def generate_demo(path):
         # 探测器角度坐标转换到扫描坐标后，生成随角度变化的视差。
         dx, dy = c * qx - s * qy, s * qx + c * qy
         if r < p['radius_px'] + 1:
-            offset = (distance * dy / p['scan_y_A'], distance * dx / p['scan_x_A'])
+            offset = (p['shear'] * dy, p['shear'] * dx)
             signal = shift(gx * dx + gy * dy, offset, order=1, mode='nearest')
-            disk = 350 * expit((8.2 - r) / 0.22)
+            disk = 350 * expit((disk_radius - r) / 0.22)
             counts = 0.15 + disk * np.maximum(1 + 0.18 * signal, 0.01)
-            data[:, :, iy, ix] = rng.poisson(counts)
         else:
-            data[:, :, iy, ix] = rng.poisson(0.15, size=(ny, nx))
+            counts = 0.15 + 5.0 * (12 / r)**3 * adf
+        data[:, :, iy, ix] = rng.poisson(counts)
     with open(path, 'wb') as output:
         np.save(output, data, allow_pickle=False)

@@ -1,5 +1,6 @@
 """用独立的逐探测像素实现和波动光学模拟验证 iCOM 预览。"""
 import unittest
+from dataclasses import replace
 
 import numpy as np
 from scipy.ndimage import shift
@@ -26,9 +27,9 @@ def reference_com(data, p):
         if p.radius_px > 0 and abs(q) > p.radius_px:
             continue
         q = angle * (q.conjugate() if p.flip_y else q)
-        displacement_nm = p.defocus_nm * q * p.angle_mrad_per_px / 1000
-        dy = displacement_nm.imag / (p.scan_y_A / 10)
-        dx = displacement_nm.real / (p.scan_x_A / 10)
+        displacement = p.shear * q
+        dy = displacement.imag / p.aspect
+        dx = displacement.real
         image = shift(data[:, :, y, x].astype(float), (-dy, -dx),
                       order=1, mode="nearest", prefilter=False)
         total += image
@@ -36,15 +37,30 @@ def reference_com(data, p):
     return moment.real / total, moment.imag / total
 
 
+def probe_patterns(phase, step, wavelength, df, semiangle):
+    """薄样品的相干衍射模拟，长度以 nm 计，半角以 rad 计。"""
+    n = phase.shape[0]
+    transmission = np.exp(1j * phase)
+    k = np.fft.fftfreq(n, step)
+    k2 = k[:, None]**2 + k[None, :]**2
+    aperture = k2 < (semiangle / wavelength)**2
+    probe = np.fft.ifft2(aperture * np.exp(1j * np.pi * wavelength * df * k2))
+    data = np.empty((n, n, n, n))
+    for i, j in np.ndindex(n, n):
+        wave = np.roll(probe, (i, j), axis=(0, 1)) * transmission
+        data[i, j] = np.abs(np.fft.fftshift(np.fft.fft2(wave)))**2
+    return data
+
+
 class TestPhysics(unittest.TestCase):
     def test_detector_transform_and_defocus(self):
         data = np.random.default_rng(42).integers(1, 4096, (13, 19, 6, 9), dtype=np.uint16)
-        for df, rotation, flip, radius in [(0, 90, True, 0),
-                                           (19.3, 31, True, 2.5),
-                                           (-13.1, -46, False, 0)]:
-            with self.subTest(defocus_nm=df, rotation_deg=rotation, flip_y=flip):
-                p = Parameters(scan_x_A=.56, scan_y_A=1.22, angle_mrad_per_px=2.3,
-                               rotation_deg=rotation, defocus_nm=df, center_x=3.5,
+        for shear, rotation, flip, radius in [(0, 90, True, 0),
+                                              (.793, 31, True, 2.5),
+                                              (-.538, -46, False, 0)]:
+            with self.subTest(shear=shear, rotation_deg=rotation, flip_y=flip):
+                p = Parameters(aspect=1.22 / .56,
+                               rotation_deg=rotation, shear=shear, center_x=3.5,
                                center_y=3., radius_px=radius, flip_y=flip)
                 expected = reference_com(data, p)
                 # 强制按行、列切块，检查位移跨越块边界时不会出现拼缝。
@@ -53,18 +69,19 @@ class TestPhysics(unittest.TestCase):
                     np.testing.assert_allclose(actual, expected, atol=1e-10, rtol=1e-10)
 
     def test_anisotropic_integration_and_rotation_estimate(self):
-        p = Parameters(center_x=4, center_y=3, scan_x_A=.5, scan_y_A=1.2,
-                       rotation_deg=130, flip_y=True)
+        p = Parameters(center_x=4, center_y=3, aspect=2.4, rotation_deg=130, flip_y=True)
         h, w = 35, 48
         y, x = np.indices((h, w))
         u, v = 2*np.pi*x/w, 4*np.pi*y/h
         phase = np.cos(u) + .6*np.sin(v)
-        gx = -(2*np.pi / (w*p.scan_x_A))*np.sin(u)
-        gy = .6*(4*np.pi / (h*p.scan_y_A))*np.cos(v)
+        gx = -(2*np.pi / w)*np.sin(u)
+        gy = .6*(4*np.pi / (h*p.aspect))*np.cos(v)
         np.testing.assert_allclose(integrate(gx + 1, gy - 2, p), phase, atol=1e-10)
-        # 把已知的扫描梯度逆变换回探测器，取离初值 130° 最近的等价角。
+        # 把已知扫描梯度逆变换回探测器。旋度标准解不依赖初始角。
         detector = ((gx + 1j*gy)*np.exp(-1j*np.deg2rad(144))).conjugate()
-        self.assertAlmostEqual(estimate_rotation(detector.real, detector.imag, p), 144.)
+        for initial in (130, -75):
+            q = replace(p, rotation_deg=initial)
+            self.assertAlmostEqual(estimate_rotation(detector.real, detector.imag, q), -36.)
 
     def test_weak_phase_probe(self):
         # 不用几何平移来生成信号。将离焦探针乘以薄样品的复透射函数，
@@ -73,22 +90,13 @@ class TestPhysics(unittest.TestCase):
         y, x = np.indices((n, n))
         phase = .1 * sum(np.exp(-((x - cx)**2 + (y - cy)**2) / width)
                          for cx, cy, width in [(13, 11, 4), (16, 19, 5), (22, 12, 6)])
-        transmission = np.exp(1j * phase)
-        k = np.fft.fftfreq(n, step)
-        k2 = k[:, None]**2 + k[None, :]**2
         semiangle = .020
-        aperture = k2 < (semiangle / wavelength)**2
-        probe = np.fft.ifft2(aperture * np.exp(1j * np.pi * wavelength * df * k2))
-        data = np.empty((n, n, n, n), dtype=np.float32)
-        for i, j in np.ndindex(n, n):
-            wave = np.roll(probe, (i, j), axis=(0, 1)) * transmission
-            data[i, j] = np.abs(np.fft.fftshift(np.fft.fft2(wave)))**2
+        data = probe_patterns(phase, step, wavelength, df, semiangle).astype(np.float32)
 
         def correlation(correction_nm):
             rad_per_px = wavelength / (n * step)
-            p = Parameters(scan_x_A=10 * step, scan_y_A=10 * step,
-                           angle_mrad_per_px=1000 * rad_per_px, rotation_deg=0.,
-                           defocus_nm=correction_nm, center_x=n // 2, center_y=n // 2,
+            p = Parameters(shear=correction_nm * rad_per_px / step,
+                           center_x=n // 2, center_y=n // 2,
                            radius_px=semiangle / rad_per_px, flip_y=False)
             gx, gy = compute_com(ArraySource(data), p)
             image = integrate(gx, gy, p)
@@ -98,3 +106,20 @@ class TestPhysics(unittest.TestCase):
         self.assertGreater(corrected, .80)
         self.assertGreater(corrected, correlation(0) + .10)
         self.assertGreater(corrected, correlation(-df) + .20)
+
+    def test_conjugate_ambiguity(self):
+        # 奇数边长使探测器中心落在正中像素，旋转 180° 等于双轴反序。
+        n, step, wavelength, df = 17, .04, .0025, 7.
+        phase = np.random.default_rng(73).normal(0, .05, size=(n, n))
+        data = probe_patterns(phase, step, wavelength, df, .02)
+        twin = probe_patterns(-phase, step, wavelength, -df, .02)
+        np.testing.assert_allclose(data, twin[:, :, ::-1, ::-1], atol=1e-12, rtol=1e-12)
+
+        # 同一观测下，反角和反剪切保持平移不变，积分后的对比反号。
+        p = Parameters(center_x=n // 2, center_y=n // 2, radius_px=5,
+                       shear=df*wavelength/(n*step**2), rotation_deg=0)
+        q = replace(p, rotation_deg=180, shear=-p.shear)
+        first = integrate(*compute_com(ArraySource(data), p), p)
+        second = integrate(*compute_com(ArraySource(data), q), q)
+        self.assertGreater(first.std(), 1e-5)
+        np.testing.assert_allclose(first, -second, atol=1e-12, rtol=1e-12)

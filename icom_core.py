@@ -13,11 +13,9 @@ class Parameters:
     center_x: float
     center_y: float
     radius_px: float = 0.0       # 0 uses all detector pixels
-    scan_x_A: float = 0.0       # both 0 means uncalibrated square pixels
-    scan_y_A: float = 0.0
-    angle_mrad_per_px: float = 0.0
+    aspect: float = 1.0          # relative scan pitch Y / X, square by default
     rotation_deg: float = 0.0    # detector to scan, clockwise on screen
-    defocus_nm: float = 0.0      # Δf = -C10
+    shear: float = 0.0           # b, scan X pixels per detector pixel
     flip_y: bool = False
 
     def validate(self, shape):
@@ -25,12 +23,8 @@ class Parameters:
             raise ValueError("请输入有限数值。")
         if not (0 <= self.center_x <= shape[3]-1 and 0 <= self.center_y <= shape[2]-1):
             raise ValueError("衍射中心必须在探测器范围内。")
-        if min(self.radius_px, self.scan_x_A, self.scan_y_A, self.angle_mrad_per_px) < 0:
-            raise ValueError("步长、角标定和积分半径不能为负。")
-        if bool(self.scan_x_A) != bool(self.scan_y_A):
-            raise ValueError("请同时填写 X 和 Y 的扫描步长，或均保留为未标定。")
-        if self.defocus_nm and not (self.scan_x_A and self.angle_mrad_per_px):
-            raise ValueError("补偿离焦需要实际的扫描步长 (Å) 和衍射角标定 (mrad/px)。")
+        if self.radius_px < 0 or self.aspect <= 0:
+            raise ValueError("积分半径不能为负，扫描像素纵横比必须为正。")
 
 
 def check(cancel):
@@ -84,13 +78,11 @@ def rotate(gx, gy, degrees, flip_y=False):
 def _projection(qx, qy, p):
     """Linear weights for a bilinear de-shift followed by the three moments.
 
-    Each detector pixel samples I_q(r + Δf Θ) at four neighbouring integer
+    Each detector pixel samples I_q(r + b R q) at four neighbouring integer
     offsets. Combine weights that use the same offset before shifting. This
     avoids loading the whole cube or forming a shifted 4D array.
     """
-    # nm × mrad -> 0.01 Å. Translations follow the *rotated* detector axes.
-    dx = 0.01*p.defocus_nm*p.angle_mrad_per_px*qx/p.scan_x_A
-    dy = 0.01*p.defocus_nm*p.angle_mrad_per_px*qy/p.scan_y_A
+    dx, dy = p.shear*qx, p.shear*qy/p.aspect
     ix, iy = np.floor(dx).astype(np.int64), np.floor(dy).astype(np.int64)
     x, y = dx-ix, dy-iy
     weights = np.stack(((1-y)*(1-x), (1-y)*x, y*(1-x), y*x))
@@ -154,9 +146,8 @@ def compute_com(source, params, progress=None, cancel=None, block_bytes=48*1024*
     qx, qy = rotate(x[mask], y[mask], p.rotation_deg, p.flip_y)
     all_pixels = mask.all()
     offsets = None
-    if p.defocus_nm:
-        if 0.01*abs(p.defocus_nm)*p.angle_mrad_per_px * max(
-                np.max(abs(qx))/(w*p.scan_x_A), np.max(abs(qy))/(h*p.scan_y_A)) >= 1:
+    if p.shear:
+        if abs(p.shear) * max(np.max(abs(qx))/w, np.max(abs(qy))/(h*p.aspect)) >= 1:
             raise ValueError("最大补偿位移达到或超过扫描视场。请检查单位、离焦量或缩小积分半径。")
         offsets, matrix = _projection(qx, qy, p)
     else:
@@ -209,8 +200,8 @@ def compute_com(source, params, progress=None, cancel=None, block_bytes=48*1024*
 def integrate(gx, gy, params):
     """Least-squares integration in Fourier space, zero mean, periodic BC."""
     h, w = gx.shape
-    kx = fft.rfftfreq(w, params.scan_x_A or 1)[None, :]
-    ky = fft.fftfreq(h, params.scan_y_A or 1)[:, None]
+    kx = fft.rfftfreq(w, 1.)[None, :]
+    ky = fft.fftfreq(h, params.aspect)[:, None]
     denom = kx*kx + ky*ky
     denom[0, 0] = 1.
     spectrum = (kx*fft.rfft2(gx-gx.mean()) + ky*fft.rfft2(gy-gy.mean())) / (2j*np.pi*denom)
@@ -218,19 +209,28 @@ def integrate(gx, gy, params):
     return fft.irfft2(spectrum, s=(h, w))
 
 
-def estimate_rotation(gx, gy, params):
-    """Angle minimizing smoothed curl, modulo 180°, closest to current value."""
+def spatial_curl(gx, gy, params):
+    """Angle minimizing smoothed curl, in the principal interval [-90°, 90°)."""
     if min(gx.shape) < 4:
         raise ValueError("估角至少需要 4 × 4 个扫描点。")
-    sx, sy = params.scan_x_A or 1, params.scan_y_A or 1
+    sx, sy = 1., params.aspect
     if params.flip_y:
         gy = -gy
-    yx, xx = np.gradient(ndimage.gaussian_filter(gx, 1), sy, sx)
-    yy, xy = np.gradient(ndimage.gaussian_filter(gy, 1), sy, sx)
-    pair = np.stack([xy-yx, xx+yy])[:, 1:-1, 1:-1].reshape(2, -1)
+    # Gaussian derivatives avoid the frequency-dependent angle error of a
+    # one-pixel finite difference. Exclude the reflected image boundaries.
+    def gradient(a):
+        return (ndimage.gaussian_filter(a, 1, order=(1, 0))/sy,
+                ndimage.gaussian_filter(a, 1, order=(0, 1))/sx)
+    yx, xx = gradient(gx)
+    yy, xy = gradient(gy)
+    margin = min(4, min(gx.shape)//4)
+    pair = np.stack([xy-yx, xx+yy])[:, margin:-margin, margin:-margin].reshape(2, -1)
     vals, vecs = np.linalg.eigh(pair @ pair.T)
     if vals[1] <= 0 or vals[1]-vals[0] < 0.025*vals[1]:
-        raise ValueError("方向性太弱，无法稳定估角。请使用仪器标定值。")
+        raise ValueError("方向性太弱，无法稳定估角。请检查数据与衍射积分区域。")
     angle = math.degrees(math.atan2(*vecs[::-1, 0]))
-    angle += 180 * round((params.rotation_deg-angle)/180)
-    return (angle+180) % 360 - 180
+    return (angle+90) % 180 - 90, float(1-vals[0]/vals[1])
+
+
+def estimate_rotation(gx, gy, params):
+    return spatial_curl(gx, gy, params)[0]

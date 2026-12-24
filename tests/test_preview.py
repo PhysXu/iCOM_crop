@@ -20,7 +20,7 @@ class PreviewTest(unittest.TestCase):
         for angle in (22, 178, -100):
             q = grad*np.exp(-1j*np.deg2rad(angle))
             p = Parameters(3, 3, rotation_deg=reverse(angle))
-            result, reason, ok = resolve(q.real, q.imag, p, [('HAADF', potential)])
+            result, reason, ok = resolve(q.real, q.imag, p, [('虚拟 ADF', potential)])
             self.assertTrue(ok, reason)
             self.assertAlmostEqual(result, angle, places=5)
             for refs in [[], [('flat', np.zeros_like(x))],
@@ -39,8 +39,7 @@ class PreviewTest(unittest.TestCase):
                 info = prepare(s, {'path': file}, noop, None)
                 self.assertAlmostEqual(info.disk[2], 9, delta=.3)
                 self.assertIn('虚拟 ADF', [t[0] for t in info.refs])
-                p = replace(info.initial, rotation_deg=-159, defocus_nm=4,
-                            angle_mrad_per_px=1.5, scan_x_A=.47, scan_y_A=.47)
+                p = replace(info.initial, rotation_deg=-159, shear=.13)
                 for r in (p.radius_px, 0., 15.7):
                     g = replace(p, radius_px=r)
                     result = reconstruct(s, info, g, noop, None, clean=False)
@@ -49,7 +48,7 @@ class PreviewTest(unittest.TestCase):
                 with self.assertRaises(InterruptedError):
                     reconstruct(s, info, p, noop, lambda: True)
                 with self.assertRaises(ValueError):
-                    replace(p, scan_x_A=0., scan_y_A=0.).validate(s.shape)
+                    replace(p, shear=np.nan).validate(s.shape)
             np.testing.assert_array_equal(np.load(file), raw)
 
     def test_bad_frames_only_when_sparse(self):

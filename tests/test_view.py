@@ -24,7 +24,7 @@ class ScanViewTest(unittest.TestCase):
         self.addCleanup(self.view.close)
         self.view.resize(664, 448)
         self.image = gray_image(np.arange(40 * 60).reshape(40, 60))
-        self.scale = SimpleNamespace(scan_x_A=0.5, scan_y_A=0.5)
+        self.scale = SimpleNamespace(aspect=1.0)
         self.view.set_data(self.image, self.scale, reset=True)
         self.view.show()
         self.app.processEvents()
@@ -104,7 +104,7 @@ class ScanViewTest(unittest.TestCase):
         # 显示宽度 448，对应 216 列。鼠标恰在第 27 和第 135 列的左边界。
         v = self.view
         v.resize(512, 512)
-        params = SimpleNamespace(scan_x_A=0.45, scan_y_A=0.45)
+        params = SimpleNamespace(aspect=1.0)
         v.set_data(gray_image(np.zeros((180, 216))), params, reset=True)
         self.drag(QPointF(100, 100), QPointF(324, 324))
         self.assertEqual(v.roi, (27, 19, 135, 128))
@@ -124,7 +124,7 @@ class ScanViewTest(unittest.TestCase):
         self.assertEqual(self.changes, [roi])
         self.drag(v.screen(43, 26), v.screen(40, 24))
         v.fit()
-        v.set_data(self.image, SimpleNamespace(scan_x_A=0.3, scan_y_A=0.6))
+        v.set_data(self.image, SimpleNamespace(aspect=2.0))
         self.assertEqual(v.roi, (17, 12, 40, 24))
         self.assertAlmostEqual(v.target().width() / v.target().height(), 0.75)
         self.drag(v.screen(20.5, 12.5), v.screen(31.5, 29.5), mods=Qt.ShiftModifier)
