@@ -1222,7 +1222,7 @@ def make_app():
     W.QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = W.QApplication([sys.argv[0]])
     app.setApplicationName('iCOM Crop')
-    app.setApplicationVersion('1.3.0')
+    app.setApplicationVersion('1.3.1')
     app.setStyle('Fusion')
     palette = app.style().standardPalette()
     palette.setColor(QPalette.Highlight, QColor('#007f72'))

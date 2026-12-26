@@ -26,4 +26,10 @@ $run = Start-Process -FilePath '.\iCOM Crop.exe' -ArgumentList '--smoke-test' -W
 $run.ExitCode
 ```
 
-An exit code of `0` indicates success. Cross-compilation provides only static checks of the Windows binaries. Run the final GUI startup test on Windows.
+An exit code of `0` indicates success. This exercises Qt offscreen with two synthetic examples. For a native launch, start the EXE without arguments. Wait for the bilayer lattice in a responsive window and close it normally.
+
+The [Windows EXE startup workflow](../../.github/workflows/windows-exe.yml) runs both checks on a hosted Windows x64 runner. It downloads the public ZIP, checks its SHA-256 and the EXE product version, then starts the packaged application from a separate working directory. Both processes must exit with code 0 within the time limits. The job uses only the application and its built-in examples. It has no repository permissions and does not check out the source.
+
+The workflow is pinned to the v1.3.1 archive and runs when that release is published. To repeat the test, select **Actions → Windows EXE startup → Run workflow** on the main branch. To target another release, change the release tag in the job condition and environment and set the expected archive digest.
+
+A full build keeps `numpy/_core/tests/_natype.py`. The bundled SciPy imports this helper through `numpy.testing`. Rebuild from the pinned wheels if a previous distribution lacks it.

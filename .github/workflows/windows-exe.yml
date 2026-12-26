@@ -2,9 +2,8 @@ name: Windows EXE startup
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/windows-exe.yml']
+  release:
+    types: [published]
 
 # The release is public. No checkout, credentials or external data are needed.
 permissions: {}
@@ -12,11 +11,12 @@ permissions: {}
 jobs:
   startup:
     name: Windows x64 / packaged EXE
+    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'v1.3.1'
     runs-on: windows-latest
     timeout-minutes: 10
     env:
-      RELEASE_TAG: v1.3.0
-      ZIP_SHA256: 6c262b094a533bd8ada2bd265c28949f6a3661fb126992987958a34a210788e2
+      RELEASE_TAG: v1.3.1
+      ZIP_SHA256: 0933277a31e357c1ed451c0866bb5f6866f4ed039afa9b5be3df4415bcf83d5e
       OPENBLAS_NUM_THREADS: '2'
       OMP_NUM_THREADS: '2'
     defaults:

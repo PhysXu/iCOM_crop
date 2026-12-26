@@ -51,7 +51,14 @@ def compile_launcher(work, stage):
                     "-o", stage / (APP + ".exe")], check=True, env=env, cwd=HERE)
 
 
+# Despite its directory name, NumPy 2.2.6 imports this at runtime through
+# numpy.testing when SciPy initializes its array API compatibility layer.
+NUMPY_HELPER = "numpy/_core/tests/_natype.py"
+
+
 def include(path):
+    if path == NUMPY_HELPER:
+        return True
     # Include only the Qt modules and plugins actually needed for the GUI.
     if path.startswith("PyQt5/Qt5/"):
         return path.rsplit("/", 1)[-1] in {
@@ -124,8 +131,11 @@ def check(stage):
     pefile.MAX_IMPORT_SYMBOLS = 100000
     files = [p for p in stage.rglob("*") if p.is_file()]
     names = {p.name.lower() for p in files}
+    helper = stage / "runtime" / "packages" / NUMPY_HELPER
+    if not helper.is_file() or not helper.stat().st_size:
+        raise ValueError(f"Missing runtime module {NUMPY_HELPER}. Run a full Windows build.")
     required = {"python312.dll", "python312.zip", "python3.dll", "qtcore.pyd", "qtgui.pyd",
-                "qtwidgets.pyd", "qwindows.dll", "qsvg.dll", "qsvgicon.dll", "msvcp140.dll",
+                "qtwidgets.pyd", "qwindows.dll", "qoffscreen.dll", "qsvg.dll", "qsvgicon.dll", "msvcp140.dll",
                 "icom_crop.py", "up.svg", "down.svg", "start_gui.py"}
     if required - names:
         raise ValueError(f"Missing runtime components {required - names}")

@@ -1,12 +1,14 @@
 # iCOM Crop
 
-**[Download for Mac · Apple Silicon](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.0/iCOM-Crop-macOS-arm64.zip)** &nbsp; · &nbsp; **[Download for Windows · x64](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.0/iCOM-Crop-Windows-x64.zip)**
+**[Download for Mac · Apple Silicon](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.1/iCOM-Crop-macOS-arm64.zip)** &nbsp; · &nbsp; **[Download for Windows · x64](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.1/iCOM-Crop-Windows-x64.zip)**
 
-[v1.3.0 release notes](https://github.com/PhysXu/iCOM_crop/releases/tag/v1.3.0) · [SHA-256 checksums](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.0/SHA256SUMS.txt)
+[v1.3.1 release notes](https://github.com/PhysXu/iCOM_crop/releases/tag/v1.3.1) · [SHA-256 checksums](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.1/SHA256SUMS.txt)
 
 Draw a rectangle on a real-space preview of a 4D-STEM or 4D-NBED scan and save the original diffraction patterns inside it. Use a defocus-corrected integrated center-of-mass (iCOM) image or a virtual detector image to locate the region. The desktop app runs locally. Both downloads include Python and the required libraries.
 
-**New in v1.3.0** · When you open a file, iCOM Crop checks which two dimensions form the scan and whether the detector needs a mirror correction. [Review the evidence](#check-axes-and-mirror) before saving. You can override either setting or click **Auto Detect Axes** to reset both.
+**Windows startup fix in v1.3.1** · If an earlier Windows build fails to start, extract the entire new ZIP into a fresh folder. It restores a NumPy module that SciPy loads at startup. No separate Python installation is required. [Windows EXE test](https://github.com/PhysXu/iCOM_crop/actions/workflows/windows-exe.yml)
+
+**Auto Detect Axes** · When you open a file, iCOM Crop checks which two dimensions form the scan and whether the detector needs a mirror correction. [Review the evidence](#check-axes-and-mirror) before saving. You can override either setting or click **Auto Detect Axes** to reset both.
 
 ![Small-angle demo showing six satellite disks around the central disk, a virtual ADF preview and an 80 by 64 scan selection](docs/images/nbed.png)
 
@@ -28,7 +30,7 @@ Draw a rectangle on a real-space preview of a 4D-STEM or 4D-NBED scan and save t
 | macOS 14 or later, Apple Silicon (arm64) | Extract the ZIP, move **iCOM Crop.app** to Applications and double-click it. This build has a local ad hoc signature and has not been notarized by Apple. |
 | Windows 10 or 11, 64-bit x86 | Right-click the ZIP, choose **Extract All**, open the extracted folder and double-click **iCOM Crop.exe**. Keep the adjacent `runtime` folder with the executable. The Windows build is unsigned. |
 
-The operating system may ask you to verify the download. Compare the archive with the [published checksums](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.0/SHA256SUMS.txt) using `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Only open a build you trust.
+The operating system may ask you to verify the download. Compare the archive with the [published checksums](https://github.com/PhysXu/iCOM_crop/releases/download/v1.3.1/SHA256SUMS.txt) using `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Only open a build you trust.
 
 The app starts in English. The menu at the top right switches between **English** and **简体中文** while keeping the fit, calibration, preview, crop rectangle, zoom and pan. The app remembers your choice. This guide uses the English labels. Native Open and Save dialogs follow your operating system's language.
 
