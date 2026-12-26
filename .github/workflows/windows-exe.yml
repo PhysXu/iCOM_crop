@@ -1,0 +1,76 @@
+name: Windows EXE startup
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-exe.yml']
+
+# The release is public. No checkout, credentials or external data are needed.
+permissions: {}
+
+jobs:
+  startup:
+    name: Windows x64 / packaged EXE
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      RELEASE_TAG: v1.3.0
+      ZIP_SHA256: 6c262b094a533bd8ada2bd265c28949f6a3661fb126992987958a34a210788e2
+      OPENBLAS_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Download and verify the public Windows ZIP
+        run: |
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/$env:RELEASE_TAG/iCOM-Crop-Windows-x64.zip"
+          Invoke-WebRequest -Uri $url -OutFile app.zip -MaximumRetryCount 3 -RetryIntervalSec 5
+          $hash = (Get-FileHash app.zip -Algorithm SHA256).Hash
+          if ($hash -ne $env:ZIP_SHA256) { throw "Unexpected SHA-256 $hash" }
+          Write-Host "Verified $env:RELEASE_TAG SHA-256 $hash"
+          Expand-Archive -LiteralPath app.zip -DestinationPath 'Application test'
+          $exe = (Resolve-Path 'Application test/iCOM-Crop/iCOM Crop.exe').Path
+          $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+          if ("v$version" -ne $env:RELEASE_TAG) { throw "Unexpected product version $version" }
+          Write-Host "Windows $env:ImageOS / $env:RUNNER_ARCH / EXE $version"
+          "APP_EXE=$exe" >> $env:GITHUB_ENV
+
+      - name: Run EXE with synthetic 4D-STEM and 4D-NBED data
+        run: |
+          $p = Start-Process -FilePath $env:APP_EXE -ArgumentList '--smoke-test' -PassThru -RedirectStandardError smoke.log
+          try {
+            if (!$p.WaitForExit(180000)) { throw 'Synthetic self-test timed out' }
+            $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
+            Write-Host 'PASS synthetic reconstruction, axis and mirror detection, refocusing, crop comparison and virtual ADF fallback. Exit 0.'
+          } finally {
+            if (!$p.HasExited) { $p.Kill($true) }
+            if (Test-Path smoke.log) { Get-Content smoke.log -Tail 80 }
+            $p.Dispose()
+          }
+
+      - name: Open the native Windows GUI and close the loaded example
+        run: |
+          $p = Start-Process -FilePath $env:APP_EXE -PassThru -RedirectStandardError gui.log
+          try {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            do {
+              Start-Sleep -Milliseconds 400
+              $p.Refresh()
+              if ($p.HasExited) { throw "GUI exited early with code $($p.ExitCode)" }
+              if ($timer.Elapsed.TotalSeconds -gt 120) { throw "GUI timed out at '$($p.MainWindowTitle)'" }
+            } until ($p.MainWindowHandle -ne 0 -and $p.MainWindowTitle -like 'Example*Bilayer lattice*iCOM Crop' -and $p.Responding)
+            Write-Host "Responsive native window '$($p.MainWindowTitle)'"
+            if (!$p.CloseMainWindow()) { throw 'Could not request normal window closure' }
+            if (!$p.WaitForExit(30000)) { throw 'Window failed to close in 30 s' }
+            $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { throw "GUI failed with exit code $($p.ExitCode)" }
+            Write-Host 'PASS native startup and clean shutdown. Exit 0.'
+            "Verified $env:RELEASE_TAG on $env:ImageOS ($env:RUNNER_ARCH) with synthetic data and a native GUI launch. SHA-256 $env:ZIP_SHA256" >> $env:GITHUB_STEP_SUMMARY
+          } finally {
+            if (!$p.HasExited) { $p.Kill($true) }
+            if (Test-Path gui.log) { Get-Content gui.log -Tail 80 }
+            $p.Dispose()
+          }
